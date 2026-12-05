@@ -377,6 +377,12 @@
            checks whether the backend is set. Repeating the hover selector
            keeps the mark visible under the cursor. */
         .task-pref-applied, .task-pref-applied:hover { background: #1e3a5f; color: #38bdf8; }
+        /* The filter the backend is acting on, named beside the buttons
+           (issue maitred#299). It holds nothing while no filter is in force,
+           and an empty inline element would still take its gap in the row —
+           :empty takes it out of the layout until there is something to say. */
+        .task-pref-live { background: #1e3a5f; border: 1px solid #38bdf8; border-radius: 0.375rem; color: #38bdf8; padding: 0.2rem 0.5rem; font-size: 0.75rem; white-space: nowrap; display: inline-block; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+        .task-pref-live:empty { display: none; }
 
         /* Pending-expand button — shown below task list when pending tasks are hidden */
         .pending-expand-btn { display: block; width: 100%; margin-top: 0.5rem; padding: 0.6rem 1rem;
@@ -548,8 +554,9 @@
                 <div class="task-pref-row">
                     <span class="task-filter-label">Preference:</span>
                     <input type="text" id="task-pref-filter" class="task-pref-input" placeholder="substring of repo, title, prompt, persona or tags" oninput="onPrefFilterInput(this.value)">
-                    <button id="task-pref-apply" class="btn btn-sm" onclick="applyPrefFilter()">&#127919; Prioritise</button>
+                    <button id="task-pref-apply" class="btn btn-sm" onclick="applyPrefFilter()" title="Send this filter to the backend so matching tasks are prioritised">&#127919; Prioritise</button>
                     <button class="btn btn-sm btn-ghost" onclick="clearPrefFilter()">&#10006; Clear</button>
+                    <span id="task-pref-live" class="task-pref-live"></span>
                 </div>
                 <div id="task-list" style="flex:1;overflow-y:auto;min-height:0;"></div>
             </div>
@@ -626,8 +633,9 @@
         // client-side substring filter, trimmed once as it enters state and
         // persisted to the address bar as #filter=<encoded>. The fragment is
         // the field's only persistence path. prefFilterApplied is the filter
-        // the last Prioritise submitted, i.e. what the backend is acting on;
-        // it lives in the page alone.
+        // the backend is acting on, read from the task list on every refresh,
+        // so it says what the queue holds rather than what this page asked
+        // for last.
         let prefFilterText = '';
         let prefFilterApplied = '';
 
@@ -771,7 +779,39 @@
             }
         }
 
+        // Two GET /api/tasks responses can land out of order — a poll
+        // issued before a filter write can resolve after the refresh that
+        // write triggers, and the later-landing one would paint the older
+        // view of the queue. Stamp each request when issued and let only
+        // responses newer than the last one rendered reach the DOM, which
+        // every holder of a response does through renderTasksIfFresh alone.
+        // The stamp is the order requests were issued, not the order the queue
+        // was snapshotted: the server reads the queue as it handles a GET, so
+        // an earlier request handled later carries the newer view and is
+        // dropped here — one poll of a lagging readout, not an older paint.
+        // Whichever response does render is the one every part of the page
+        // reads, so a dropped response can move neither half.
+        let tasksIssued = 0;
+        let tasksRendered = 0;
+        let tasksView = {};
+
+        function renderTasksIfFresh(stamp, data) {
+            if (stamp <= tasksRendered) {
+                return false;
+            }
+            tasksRendered = stamp;
+            tasksView = data;
+            renderTasks(data);
+            return true;
+        }
+
+        function fetchTasks() {
+            const stamp = ++tasksIssued;
+            return fetch('/api/tasks').then(r => r.json()).then(data => renderTasksIfFresh(stamp, data));
+        }
+
         async function refresh(skipDetailPatch) {
+            const stamp = ++tasksIssued;
             try {
                 const [guestsRes, tasksRes] = await Promise.all([
                     fetch('/api/guests'),
@@ -782,8 +822,8 @@
                 indexGuestHosts(guests.guests || []);
                 updateGuestLatencyThresholds(guests);
                 renderGuests(guests);
-                renderTasks(tasks);
-                updateStats(guests, tasks);
+                renderTasksIfFresh(stamp, tasks);
+                updateStats(guests, tasksView);
 
                 // Patch the active task's header metadata (status badge,
                 // log count) without rebuilding the body. The WebSocket
@@ -1042,14 +1082,14 @@
         function toggleTaskFilter(status) {
             taskFilter[status] = !taskFilter[status];
             // Re-render tasks with the current data (cached from last refresh)
-            fetch('/api/tasks').then(r => r.json()).then(data => renderTasks(data));
+            fetchTasks();
         }
 
         // expandPendingTasks shows hidden PENDING tasks by toggling the filter.
         // Called from the "N pending" expand button rendered below the task list.
         function expandPendingTasks() {
             taskFilter.PENDING = true;
-            fetch('/api/tasks').then(r => r.json()).then(data => renderTasks(data));
+            fetchTasks();
         }
 
         // =====================================================================
@@ -1115,29 +1155,29 @@
                 const el = document.getElementById('task-pref-filter');
                 if (el) el.value = v;
             }
-            // Seeding from the fragment must also refresh the controls: the
-            // applied mark is page state, so a page seeded this way (reload,
-            // second tab) needs its button to say the applied state is
-            // unknown rather than imply no filter is live.
+            // The fragment seeds the field alone. What the backend is acting
+            // on is read from the task list, so a page seeded this way — a
+            // reload or a second tab — shows it as soon as the next poll lands.
             updatePrefFilterControls();
         }
 
         // updatePrefFilterControls marks the Prioritise button while the
-        // backend is acting on a filter.
+        // backend is acting on a filter and names that filter beside the
+        // buttons, so the value in force is on screen rather than in a
+        // tooltip an operator has to hover to find.
         function updatePrefFilterControls() {
+            const applied = prefFilterApplied !== '';
             const btn = document.getElementById('task-pref-apply');
-            if (!btn) return;
-            btn.classList.toggle('task-pref-applied', prefFilterApplied !== '');
-            if (prefFilterApplied !== '') {
-                btn.title = 'Backend is prioritising tasks matching: ' + prefFilterApplied;
-            } else if (prefFilterText !== '') {
-                // The applied mark is page state and nothing reads it back,
-                // so a page seeded from the fragment cannot tell whether the
-                // backend is still acting on this filter. Say so — the one
-                // log line naming the filter is the record.
-                btn.title = 'Filter in the field; whether the backend is applying it is unknown on this page — check the server log, or press Prioritise';
-            } else {
-                btn.title = 'Send this filter to the backend so matching tasks are prioritised';
+            if (btn) {
+                btn.classList.toggle('task-pref-applied', applied);
+            }
+            const live = document.getElementById('task-pref-live');
+            if (live) {
+                // textContent, never innerHTML: the filter is typed text.
+                live.textContent = applied ? '\u{1F3AF} ' + prefFilterApplied : '';
+                // The badge truncates at its max-width; the title carries
+                // the whole filter for a hover.
+                live.title = applied ? prefFilterApplied : '';
             }
         }
 
@@ -1149,7 +1189,7 @@
         function onPrefFilterInput(value) {
             prefFilterText = value.trim();
             updatePrefFilterURL();
-            fetch('/api/tasks').then(r => r.json()).then(data => renderTasks(data));
+            fetchTasks();
         }
 
         async function applyPrefFilter() {
@@ -1167,13 +1207,10 @@
                     body: JSON.stringify({ filter: prefFilterText })
                 });
                 if (!res.ok) throw new Error('HTTP ' + res.status);
-                const data = await res.json();
-                prefFilterApplied = data.filter || '';
             } catch (e) {
                 alert('Failed to set the preference filter: ' + e.message);
                 return;
             }
-            updatePrefFilterControls();
             refresh();
         }
 
@@ -1183,22 +1220,20 @@
             prefFilterText = '';
             updatePrefFilterURL();
             try {
-                // Always post the clear, whether or not this page believes a
-                // filter is live: the applied mark is page state, so a page
-                // reloaded from a fragment would otherwise skip the one
-                // request that stops the backend prioritising the old filter.
+                // Always post the clear: it is idempotent, and reading the
+                // queue to decide whether it is needed would be a
+                // read-modify-write race on a value another page may have
+                // changed in the meantime.
                 const res = await fetch('/api/tasks/filter', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ filter: '' })
                 });
                 if (!res.ok) throw new Error('HTTP ' + res.status);
-                prefFilterApplied = '';
             } catch (e) {
                 alert('Failed to clear the preference filter: ' + e.message);
                 return;
             }
-            updatePrefFilterControls();
             refresh();
         }
 
@@ -1206,12 +1241,17 @@
         // through history navigation.
         window.addEventListener('hashchange', () => {
             syncPrefFilterFromURL();
-            fetch('/api/tasks').then(r => r.json()).then(data => renderTasks(data));
+            fetchTasks();
         });
 
         function renderTasks(data) {
             const list = document.getElementById('task-list');
             const tasks = data.tasks || [];
+            // Before the early returns below: the filter element reports the
+            // queue's value whatever the list looks like, and this is the one
+            // path every refresh — poll or WebSocket — comes through.
+            prefFilterApplied = data.preference_filter || '';
+            updatePrefFilterControls();
             // Snapshot log-count deltas before rendering so the spinners in
             // this frame reflect the latest activity (issue #246).
             updateListSpinners(tasks);

@@ -331,7 +331,7 @@ curl -X POST http://localhost:8080/api/tasks \
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/tasks` | List all tasks in queue processing order |
+| `GET` | `/api/tasks` | List all tasks in queue processing order, and carry the task preference filter currently in force as `preference_filter` (`""` when none) |
 | `POST` | `/api/tasks` | Submit a new task |
 | `GET` | `/api/tasks/:id` | Get task details |
 | `POST` | `/api/tasks/:id/priority` | Change a PENDING task's priority; body `{"priority": "firefighter\|teacher\|orangutan"}` |
@@ -385,12 +385,19 @@ when inference is tight. The dashboard's *Preference* field filters the task
 list by a case-insensitive substring of each task's repository, title,
 prompt, persona or tags, and persists the text to the address bar as a
 `#filter=...` fragment — the fragment is the field's only persistence path.
-**Prioritise** sends it to the backend (the `POST` endpoint above, a write
-with no read half), where pending tasks matching the substring drain before
-the rest; once no pending task matches, normal queue semantics apply — the
-filter is a preference, never a suppression. **Clear** resets field,
-fragment and backend. Like the concurrency cap the filter is held in memory
-only, so a server restart clears it.
+**Prioritise** sends it to the backend (the `POST` endpoint above), where
+pending tasks matching the substring drain before the rest; once no pending
+task matches, normal queue semantics apply — the filter is a preference,
+never a suppression. While one is in force the dashboard names it in an
+element beside the buttons, and **Clear** removes that element along with
+the field, fragment and backend. Because the element reports the queue's
+own value, which `GET /api/tasks` carries, it appears and updates on every
+page open on the dashboard — not only the one that pressed **Prioritise**.
+The element is a readout of the queue rather than an echo of the write, so
+where a write lands and the read that follows it does not, the element keeps
+naming the filter it replaced until the next poll succeeds; the write itself
+has taken effect. Like the concurrency cap the filter is held in memory only,
+so a server restart clears it.
 
 Reach worth stating plainly: like every other route here this endpoint is
 unauthenticated too, and it is the one route that changes scheduling for
@@ -406,9 +413,8 @@ own browser (in fetch-metadata terms "site" is scheme-blind, so the Origin
 match binds the scheme too: https arrives only where TLS was terminated —
 here or at an edge announcing it with `X-Forwarded-Proto`). Non-browser
 clients carry neither header and are judged as before. It leaves no
-mark on any task, and the applied state is not broadcast to other open
-dashboards (a reload there restores the field from the fragment but not
-the applied mark, so the page cannot tell them the order is bent), so the one log
+mark on any task, and every open dashboard reads the applied state back
+off `GET /api/tasks` within a poll, so the one log
 line naming the filter is the record of when the order was bent — and,
 since nothing here distinguishes one caller from another, not of by whom. A
 deployment that must keep the write to operators enforces that at the
