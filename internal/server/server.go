@@ -2342,6 +2342,10 @@ func (s *Server) handleGetTasks(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"tasks": taskList,
 		"count": len(taskList),
+		// The queue's live preference filter rides the response every
+		// dashboard already polls, so a page can show what is in force
+		// without having set it (issue maitred#299).
+		"preference_filter": s.orchestrator.PreferenceFilter(),
 	})
 }
 
@@ -3173,9 +3177,10 @@ const (
 // or tags); once no pending task matches, normal queue
 // semantics apply — the filter is a preference, never a suppression.
 //
-// There is no read half: the dashboard's persistence path for the field is
-// the #filter= fragment in the address bar, so nothing needs the live value
-// back and the endpoint is one write with no read.
+// The live value is read back on GET /api/tasks, which carries it so every
+// open dashboard can name the filter in force — this endpoint stays a write
+// with no read half of its own, and the #filter= fragment in the address bar
+// remains the field's persistence path.
 //
 // Like the concurrency cap this is a live operator control held in memory,
 // so a server restart clears it. Reach worth stating plainly: like every

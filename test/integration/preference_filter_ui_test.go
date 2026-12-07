@@ -3,7 +3,10 @@
 // Task preference filter UI test (issue #281). Exercises the dashboard's
 // preference field end-to-end: client-side substring filtering of the task
 // list, persistence of the value to the address bar as a #filter=...
-// fragment, and the Prioritise/Clear buttons driving /api/tasks/filter.
+// fragment, the Prioritise/Clear buttons driving /api/tasks/filter, and the
+// element naming the filter the backend is acting on — including on a page
+// that never pressed the button (issue maitred#299) — and the guard that
+// keeps a poll issued before a filter write from painting an older queue.
 package integration
 
 import (
@@ -165,10 +168,15 @@ const { chromium } = require('playwright');
   await page.evaluate(() => toggleTaskFilter('PENDING'));
   await page.waitForFunction(() => document.querySelectorAll('#task-list .task-item').length === 2, { timeout: 10000 });
 
-  // No filter yet: both tasks visible, in FIFO order.
+  // No filter yet: both tasks visible, in FIFO order, and no element
+  // naming a filter that is not in force.
   let ids = await page.$$eval('#task-list .task-item .task-id', els => els.map(e => e.textContent));
   if (!ids[0].includes('pref-miss') || !ids[1].includes('pref-hit')) {
     throw new Error('expected FIFO order without a filter, got: ' + JSON.stringify(ids));
+  }
+  const liveIdle = await page.$eval('#task-pref-live', e => ({ text: e.textContent, display: getComputedStyle(e).display }));
+  if (liveIdle.text !== '' || liveIdle.display !== 'none') {
+    throw new Error('expected no filter element while none is in force, got: ' + JSON.stringify(liveIdle));
   }
 
   // Typing filters the list client-side and persists to the address bar.
@@ -195,10 +203,17 @@ const { chromium } = require('playwright');
   if (appliedBg !== 'rgb(30, 58, 95)') {
     throw new Error('expected the applied button to be visibly marked, got background: ' + appliedBg);
   }
+  // The element beside the buttons names the filter the backend is acting
+  // on (issue maitred#299) — a hover is not how an operator checks the
+  // queue's state at a glance.
   const drainOrder = await page.evaluate(async () => (await fetch('/api/tasks')).json().then(d => d.tasks.map(t => t.id)));
   if (!drainOrder[0].includes('pref-hit')) {
     throw new Error('expected the backend to drain the matching task first, got: ' + JSON.stringify(drainOrder));
   }
+  await page.waitForFunction(() => {
+    const el = document.getElementById('task-pref-live');
+    return el.textContent.includes('pref-hit') && getComputedStyle(el).display !== 'none';
+  }, { timeout: 10000 });
   await page.screenshot({ path: screenshotDir + '/02-backend-applied.png', fullPage: true });
 
   // Select-all-and-delete, then Prioritise: an empty field means "no
@@ -212,12 +227,19 @@ const { chromium } = require('playwright');
   if (plainBg === 'rgb(30, 58, 95)') {
     throw new Error('expected the applied mark to be gone once the filter was cleared');
   }
+  // Asserted out of the layout, not just emptied: an element that held text
+  // and was then assigned '' must stop drawing its border and background too.
+  await page.waitForFunction(() => {
+    const el = document.getElementById('task-pref-live');
+    return el.textContent === '' && getComputedStyle(el).display === 'none';
+  }, { timeout: 10000 });
   await page.waitForFunction(() => document.querySelectorAll('#task-list .task-item').length === 2, { timeout: 10000 });
   await page.screenshot({ path: screenshotDir + '/02b-empty-prioritise-clears.png', fullPage: true });
 
-  // A reload restores the field from the fragment. Which filter the backend
-  // is acting on is page state, not persisted state, so the button starts
-  // unmarked again — the fragment, not the backend, is the persistence path.
+  // A reload restores the field from the fragment, and the filter the
+  // backend is acting on comes back with it: the applied value is read from
+  // the queue, not remembered by the page, so a page that never pressed
+  // Prioritise still shows it (issue maitred#299).
   await page.fill('#task-pref-filter', 'pref-hit');
   await page.click('#task-pref-apply');
   await page.waitForFunction(() => document.getElementById('task-pref-apply').classList.contains('task-pref-applied'), { timeout: 10000 });
@@ -228,16 +250,12 @@ const { chromium } = require('playwright');
   if (seeded !== 'pref-hit') {
     throw new Error('expected the field to seed from the fragment, got: ' + seeded);
   }
+  await page.waitForFunction(() => document.getElementById('task-pref-live').textContent.includes('pref-hit'), { timeout: 10000 });
   const relit = await page.$eval('#task-pref-apply', e => e.classList.contains('task-pref-applied'));
-  if (relit) {
-    throw new Error('expected the applied mark to be page state, not re-read on load');
+  if (!relit) {
+    throw new Error('expected the applied mark to be re-read from the backend after a reload');
   }
-  // The mark being gone must not read as "no filter applied": the page
-  // cannot know after a reload, and the title is what says so.
-  const relitTitle = await page.$eval('#task-pref-apply', e => e.title);
-  if (!relitTitle.includes('unknown')) {
-    throw new Error('expected the button title to flag the unknown applied state after reload, got: ' + relitTitle);
-  }
+  await page.screenshot({ path: screenshotDir + '/02c-reloaded-reads-filter-back.png', fullPage: true });
 
   // Router navigation must not strip the field's persistence path: clicking
   // a task from the filtered list changes the path, but the fragment must
@@ -264,6 +282,110 @@ const { chromium } = require('playwright');
     throw new Error('expected the backend to fall back to FIFO once cleared, got: ' + JSON.stringify(drainOrderAfterClear));
   }
   await page.screenshot({ path: screenshotDir + '/04-cleared.png', fullPage: true });
+
+  // The element also appears for someone who already has the page open. A
+  // second tab never touched the controls, so the only way it can show the
+  // filter is by reading the queue's value off the task list it polls — and
+  // it must keep showing it as the value changes (issue maitred#299).
+  const other = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  other.on('pageerror', err => errors.push('second page: ' + String(err)));
+  await other.goto(baseURL);
+  // The element is empty in the markup, so waiting for it to be empty
+  // proves nothing until the page has rendered once. Wait for what only a
+  // fetched task list can fill — both tasks showing, PENDING revealed as
+  // earlier in this test — and only then assert the element says nothing.
+  await other.evaluate(() => toggleTaskFilter('PENDING'));
+  await other.waitForFunction(() => document.querySelectorAll('#task-list .task-item').length === 2, { timeout: 10000 });
+  const otherIdle = await other.$eval('#task-pref-live', e => e.textContent);
+  if (otherIdle !== '') {
+    throw new Error('expected no filter on the second tab once its list had rendered, got: ' + otherIdle);
+  }
+  await page.fill('#task-pref-filter', 'pref-hit');
+  await page.click('#task-pref-apply');
+  // The open page learns of it on its own next poll, so this waits out that
+  // interval rather than driving the page that made the change.
+  await other.waitForFunction(() => document.getElementById('task-pref-live').textContent.includes('pref-hit'), { timeout: 20000 });
+  await other.screenshot({ path: screenshotDir + '/05-open-page-shows-filter.png', fullPage: true });
+  await page.click('text=✖ Clear');
+  await other.waitForFunction(() => {
+    const el = document.getElementById('task-pref-live');
+    return el.textContent === '' && getComputedStyle(el).display === 'none';
+  }, { timeout: 20000 });
+  await other.close();
+
+  // The freshness guard exists because this feature created the race: the
+  // queue's value is read off the polled list, so a poll issued before a write
+  // can land after the refresh that write triggers and paint the older view.
+  // Nothing else here can fail without it — every other assertion is a
+  // waitForFunction that retries through the transient blanking it prevents.
+  // So hold one /api/tasks response, let a newer view be painted, deliver the
+  // held one while no later poll may answer, and require both halves of the
+  // page — the element and the task count — to still describe the newer queue.
+  let heldSeen = false;
+  let stallPolls = false;
+  let releaseStall;
+  const stallGate = new Promise(r => { releaseStall = r; });
+  let markCaptured;
+  const pollCaptured = new Promise(r => { markCaptured = r; });
+  let markDelivered;
+  const heldDelivered = new Promise(r => { markDelivered = r; });
+  let newerPainted = false;
+  await page.route('**/api/tasks', async (route) => {
+    if (stallPolls) {
+      await stallGate;
+      await route.continue();
+      return;
+    }
+    if (!heldSeen) {
+      heldSeen = true;
+      const res = await route.fetch();
+      markCaptured();
+      // Deliver only once the newer view is on screen, so the stale response
+      // is the last thing the page renders.
+      while (!newerPainted) await new Promise(r => setTimeout(r, 50));
+      await route.fulfill({ response: res });
+      markDelivered();
+      return;
+    }
+    await route.continue();
+  });
+  // The snapshot held below is the queue as it stands now: two tasks, no
+  // filter in force. Waiting for the poll to come round takes up to an interval.
+  await pollCaptured;
+  await page.evaluate(() => fetch('/api/tasks', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      id: 'pref-late-poll',
+      prompt: 'preference filter fixture',
+      title: 'Arrives while a poll is in flight',
+      repo_ref: 'https://example.com/org/pref-hit-repo.git',
+      created_at: new Date().toISOString(),
+    })
+  }));
+  await page.fill('#task-pref-filter', 'pref-hit');
+  await page.click('#task-pref-apply');
+  // The newer queue is on screen: three tasks, and the element naming the
+  // filter the backend is acting on.
+  await page.waitForFunction(() => document.getElementById('task-count').textContent === '3'
+    && document.getElementById('task-pref-live').textContent.includes('pref-hit'), { timeout: 10000 });
+  stallPolls = true;
+  newerPainted = true;
+  await heldDelivered;
+  await page.waitForTimeout(500);
+  const afterStale = await page.evaluate(() => ({
+    badge: document.getElementById('task-pref-live').textContent,
+    count: document.getElementById('task-count').textContent,
+  }));
+  if (!afterStale.badge.includes('pref-hit')) {
+    throw new Error('a poll issued before the write blanked the element, so no freshness guard held: ' + JSON.stringify(afterStale));
+  }
+  if (afterStale.count !== '3') {
+    throw new Error('a response too old to render still moved the task count, so the halves disagree: ' + JSON.stringify(afterStale));
+  }
+  await page.screenshot({ path: screenshotDir + '/06-stale-poll-dropped.png', fullPage: true });
+  releaseStall();
+  await page.unroute('**/api/tasks');
 
   if (errors.length) {
     throw new Error('page errors observed: ' + errors.join(' | '));

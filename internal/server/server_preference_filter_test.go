@@ -16,8 +16,9 @@ import (
 
 // Task preference filter endpoint tests (issue #281). The endpoint is a
 // write: POST sets or clears the live filter and echoes what is now in
-// force. There is no read half — the dashboard's own persistence path for
-// the field is the #filter= fragment in the address bar.
+// force. Reading the value back happens on GET /api/tasks, which carries it
+// so any page can show what the queue is acting on (issue maitred#299) —
+// the dashboard's #filter= fragment persists only what a field holds.
 
 func postFilter(srv *Server, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/api/tasks/filter", bytes.NewReader([]byte(body)))
@@ -235,6 +236,49 @@ func TestHandleGetTasks_PendingOrderFollowsFilter(t *testing.T) {
 	if len(list.Tasks) != 2 || list.Tasks[0].ID != "hit" {
 		t.Fatalf("expected the preference-matched task first, got %v", list.Tasks)
 	}
+}
+
+// The dashboard's filter element must say what the backend is applying even
+// on a page that never submitted it, so the live value rides the response
+// every page already polls (issue maitred#299).
+func TestHandleGetTasks_CarriesPreferenceFilter(t *testing.T) {
+	srv := newTestServer(t)
+
+	if got := getTasksPreferenceFilter(t, srv); got != "" {
+		t.Fatalf("expected no filter before one is set, got %q", got)
+	}
+	if w := postFilter(srv, `{"filter":"widget"}`); w.Code != http.StatusOK {
+		t.Fatalf("set filter: %d %s", w.Code, w.Body.String())
+	}
+	if got := getTasksPreferenceFilter(t, srv); got != "widget" {
+		t.Fatalf("expected the live filter on the task list, got %q", got)
+	}
+	if w := postFilter(srv, `{"filter":""}`); w.Code != http.StatusOK {
+		t.Fatalf("clear filter: %d %s", w.Code, w.Body.String())
+	}
+	if got := getTasksPreferenceFilter(t, srv); got != "" {
+		t.Fatalf("expected the cleared filter on the task list, got %q", got)
+	}
+}
+
+func getTasksPreferenceFilter(t *testing.T, srv *Server) string {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/api/tasks", nil)
+	w := httptest.NewRecorder()
+	srv.HandleTasks(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list tasks: %d %s", w.Code, w.Body.String())
+	}
+	var payload struct {
+		PreferenceFilter *string `json:"preference_filter"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal list: %v", err)
+	}
+	if payload.PreferenceFilter == nil {
+		t.Fatalf("expected a preference_filter key on the task list, got %s", w.Body.String())
+	}
+	return *payload.PreferenceFilter
 }
 
 func TestTryAssignTask_PrefersPreferenceMatch(t *testing.T) {
