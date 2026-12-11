@@ -432,6 +432,19 @@ echo "UIDMAP_LINES=$(grep -c '[0-9]' /proc/self/uid_map)"
 # root in the nested namespace B, but the jail's mounts belong to A,
 # so the umount must fail.
 umount /tmp 2>/dev/null && echo UMMOUNT_HOLE || echo UMMOUNT_CLOSED
+# The command owns its mount namespace now (issue #310), so a nested
+# container runtime can mount its shm and overlay mounts. /run is a
+# tmpfs in this mode, so it is a legal target for a private mount.
+mkdir -p /run/mnttest && mount -t tmpfs tmpfs /run/mnttest 2>/dev/null && umount /run/mnttest && echo MOUNT_OK || echo MOUNT_FAIL
+# Shadowing a read-only path is the price of owning a mount namespace, and
+# it comes last because it hides the toolchain the probe itself runs from:
+# the umount that would expose the host's copy must fail, and the write
+# below (a builtin, since /usr/bin is gone from view) must not reach the
+# host — which is what the parent checks, where the host is visible.
+mount -t tmpfs tmpfs /usr 2>/dev/null && echo SHADOW_OK || echo SHADOW_FAIL
+umount /usr 2>/dev/null && echo SHADOW_ESCAPED || echo SHADOW_CONTAINED
+: > /usr/shadow-write-probe 2>/dev/null && echo SHADOW_WRITTEN || echo SHADOW_NOWRITE
+exit 0
 `
 			if err := os.WriteFile(probe, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
@@ -483,6 +496,18 @@ umount /tmp 2>/dev/null && echo UMMOUNT_HOLE || echo UMMOUNT_CLOSED
 			}
 			if !strings.Contains(s, "UMMOUNT_CLOSED") {
 				t.Errorf("the umount/rebind hole opened in range mode:\n%s", s)
+			}
+			if !strings.Contains(s, "MOUNT_OK") {
+				t.Errorf("the command cannot mount in its own namespace — a nested container runtime would die here:\n%s", s)
+			}
+			// Shadowing is expected in this mode; reaching the host is not.
+			if !strings.Contains(s, "SHADOW_OK") || !strings.Contains(s, "SHADOW_CONTAINED") {
+				t.Errorf("the command's mount namespace did not behave as measured (shadow, but contained):\n%s", s)
+			}
+			if strings.Contains(s, "SHADOW_WRITTEN") {
+				if _, err := os.Stat("/usr/shadow-write-probe"); !os.IsNotExist(err) {
+					t.Error("a write through the shadow tmpfs reached the host's /usr")
+				}
 			}
 		})
 	}
@@ -559,6 +584,9 @@ func TestDropAndExec_Argv(t *testing.T) {
 		if err := dropAndExec(innerID, false, []string{"/bin/true"}); err != nil {
 			t.Fatalf("dropAndExec(%d): %v", innerID, err)
 		}
+		// The argv is pinned exactly, with --mount nowhere in it: a guest
+		// that does not advertise the podman capability must keep today's
+		// drop byte-for-byte (issue #310).
 		want := []string{
 			unsharePath, "--user",
 			"--map-users=" + wantMapping, "--map-groups=" + wantMapping,
@@ -599,6 +627,11 @@ func TestDropAndExec_Argv_RangeMap(t *testing.T) {
 	}
 	if tail := captured[len(captured)-2:]; len(tail) != 2 || tail[0] != "--" || tail[1] != "/bin/true" {
 		t.Errorf("drop argv tail = %v, want [-- /bin/true]", tail)
+	}
+	// The command must own its mount namespace (issue #310): without it
+	// the drop cannot mount anything, and podman dies on the shm tmpfs.
+	if !contains(captured, "--mount") {
+		t.Errorf("range drop must give the command a mount namespace: %v", captured)
 	}
 	var users, groups int
 	for _, a := range captured[2:] {

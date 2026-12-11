@@ -40,6 +40,16 @@ type Facts struct {
 	// HasCertDir reports whether /etc/ssl/certs exists (it is copied,
 	// resolved, so TLS works inside the jail).
 	HasCertDir bool
+	// HasContainersDir reports whether /etc/containers exists. It holds
+	// policy.json and registries.conf, copied into a jail that runs nested
+	// containers (issue #310); a host without it leaves podman on the
+	// defaults under /usr, which is already in the jail.
+	HasContainersDir bool
+	// HasTunNode reports whether /dev/net/tun exists, the node pasta and
+	// slirp4netns need to give a nested container a network (issue #310).
+	// Whether it is there is the host's nested-container setup, not the
+	// jail's.
+	HasTunNode bool
 	// HomeCopyTrees are the guest home subdirectories copied into the
 	// skeleton (per-task copies: no crosstalk between concurrent
 	// tasks). Names are relative to HomeDir. ~/.ssh is deliberately
@@ -74,7 +84,9 @@ var etcFiles = []string{
 // devNodeNames are the device nodes bind-mounted into every jail (best
 // effort — missing nodes are skipped). /dev/ptmx and /dev/pts are not
 // listed: the jail child mounts a fresh devpts and creates the /dev/ptmx
-// symlink itself.
+// symlink itself. /dev/net/tun is not listed either: only a jail that runs
+// nested containers needs it, so it lives in nestedDevNodes and a plain
+// jail's /dev stays exactly as it was (issue #310).
 var devNodeNames = []string{
 	"null",
 	"zero",
@@ -141,6 +153,12 @@ func Discover(taskDir, homeDir, piPath string, homeCopies []string) (Facts, erro
 	}
 	if _, err := os.Stat("/etc/ssl/certs"); err == nil {
 		f.HasCertDir = true
+	}
+	if _, err := os.Stat("/etc/containers"); err == nil {
+		f.HasContainersDir = true
+	}
+	if _, err := os.Stat("/dev/net/tun"); err == nil {
+		f.HasTunNode = true
 	}
 	// Home copies are best effort: entries that do not exist on this
 	// guest are skipped. Each entry is classified by what it is here —

@@ -26,6 +26,152 @@ func TestBuildPlan_MapGuestRange(t *testing.T) {
 	}
 }
 
+// mountAt returns the mount planned at path.
+func mountAt(p Plan, path string) Mount {
+	for _, m := range p.Mounts {
+		if m.Path == path {
+			return m
+		}
+	}
+	return Mount{}
+}
+
+// TestBuildPlan_NestedRuntimeLayout verifies the filesystem shape a nested
+// container runtime needs (issue #310) and, just as importantly, that it
+// appears in range-mapped mode only: a guest that does not advertise the
+// podman capability must get exactly today's jail.
+func TestBuildPlan_NestedRuntimeLayout(t *testing.T) {
+	facts := func(rangeMode, tun, containers bool) Facts {
+		return Facts{
+			TaskDir:          "/home/guest/tasks/task-1",
+			HomeDir:          "/home/guest",
+			PiRoot:           "/usr/local/lib/node_modules",
+			USRmerged:        true,
+			USRDirs:          []string{"/usr"},
+			DevNodes:         []string{"null", "zero"},
+			HasTunNode:       tun,
+			HasContainersDir: containers,
+			MapGuestRange:    rangeMode,
+		}
+	}
+
+	fileContents := func(files []File) map[string]string {
+		out := make(map[string]string, len(files))
+		for _, f := range files {
+			out[f.Path] = f.Content
+		}
+		return out
+	}
+
+	t.Run("range mode gets the nested layout", func(t *testing.T) {
+		p, err := BuildPlan(facts(true, true, true))
+		if err != nil {
+			t.Fatalf("BuildPlan: %v", err)
+		}
+		// podman's cgroups.IsCgroup2UnifiedMode() is a statfs of
+		// /sys/fs/cgroup whose raw errno it returns — without the path the
+		// engine dies with a bare "no such file or directory" even for
+		// `podman version`. cgroupfs and sysfs can never enter a user
+		// namespace, so a tmpfs there is the only option (crun reads
+		// TMPFS_MAGIC there as cgroup v1 and carries on).
+		if m := mountAt(p, "/sys/fs/cgroup"); m.Kind != MountTmpfs {
+			t.Errorf("/sys/fs/cgroup mount = %+v, want tmpfs", m)
+		}
+		// The engine's runtime dir, netns files and runroot live under /run.
+		if m := mountAt(p, "/run"); m.Kind != MountTmpfs {
+			t.Errorf("/run mount = %+v, want tmpfs", m)
+		}
+		// Writable directories on the jail's own filesystem: the container
+		// store belongs on disk, not in a tmpfs (a store costs ~300 MB).
+		for _, want := range []string{"/var/lib/containers", "/var/tmp", "/var/log"} {
+			if !contains(p.Dirs, want) {
+				t.Errorf("Dirs missing %s: %v", want, p.Dirs)
+			}
+		}
+		// policy.json and registries.conf come from the host; the jail's own
+		// engine and storage config are written alongside them.
+		if !contains(p.CopyTrees, "/etc/containers") {
+			t.Errorf("CopyTrees missing /etc/containers: %v", p.CopyTrees)
+		}
+		conf := fileContents(p.Files)
+		containersConf, ok := conf["/etc/containers/containers.conf"]
+		if !ok {
+			t.Fatalf("Files missing /etc/containers/containers.conf: %v", p.Files)
+		}
+		// No cgroup of its own to own in the jail, and no network by
+		// default, because the jail creates no network namespace and a
+		// container asking for the host's would be reachable on the guest
+		// network. An agent can still ask for one on the command line.
+		for _, want := range []string{`cgroups = "disabled"`, `netns = "none"`} {
+			if !strings.Contains(containersConf, want) {
+				t.Errorf("containers.conf missing %s:\n%s", want, containersConf)
+			}
+		}
+		storageConf, ok := conf["/etc/containers/storage.conf"]
+		if !ok {
+			t.Fatalf("Files missing /etc/containers/storage.conf: %v", p.Files)
+		}
+		// The store lives inside the jail, so the task owns it and it goes
+		// away with the jail; vfs would cost 1.6 GB where overlay costs 304 MB.
+		for _, want := range []string{`graphroot = "/var/lib/containers/storage"`, `driver = "overlay"`} {
+			if !strings.Contains(storageConf, want) {
+				t.Errorf("storage.conf missing %s:\n%s", want, storageConf)
+			}
+		}
+		// Nested container networking needs the tun node (pasta and
+		// slirp4netns open /dev/net/tun).
+		if !contains(p.DevNodes, "net/tun") {
+			t.Errorf("DevNodes = %v, want net/tun when the host has the node", p.DevNodes)
+		}
+		if !contains(p.DevNodes, "null") {
+			t.Errorf("DevNodes = %v, want the base nodes kept as well", p.DevNodes)
+		}
+	})
+
+	t.Run("a host without the tun node promises no tun", func(t *testing.T) {
+		p, err := BuildPlan(facts(true, false, true))
+		if err != nil {
+			t.Fatalf("BuildPlan: %v", err)
+		}
+		if contains(p.DevNodes, "net/tun") {
+			t.Errorf("DevNodes = %v, want no net/tun when /dev/net/tun is absent", p.DevNodes)
+		}
+	})
+
+	// The host's /etc/containers is copied best effort, like every other
+	// copy source; the jail's own config files are written either way.
+	t.Run("a host without /etc/containers", func(t *testing.T) {
+		p, err := BuildPlan(facts(true, true, false))
+		if err != nil {
+			t.Fatalf("BuildPlan: %v", err)
+		}
+		if contains(p.CopyTrees, "/etc/containers") {
+			t.Errorf("CopyTrees = %v, want no /etc/containers copy", p.CopyTrees)
+		}
+		if len(p.Files) == 0 {
+			t.Error("the jail config files must be written even without a host /etc/containers")
+		}
+	})
+
+	t.Run("a plain jail is untouched", func(t *testing.T) {
+		p, err := BuildPlan(facts(false, true, true))
+		if err != nil {
+			t.Fatalf("BuildPlan: %v", err)
+		}
+		for _, path := range []string{"/run", "/sys/fs/cgroup"} {
+			if m := mountAt(p, path); m.Kind != "" {
+				t.Errorf("unexpected mount %s = %+v in a plain jail", path, m)
+			}
+		}
+		if len(p.Dirs) != 0 || len(p.Files) != 0 {
+			t.Errorf("plain jail gained nested layout entries: dirs=%v files=%d", p.Dirs, len(p.Files))
+		}
+		if contains(p.CopyTrees, "/etc/containers") || contains(p.DevNodes, "net/tun") {
+			t.Errorf("plain jail gained nested entries: trees=%v nodes=%v", p.CopyTrees, p.DevNodes)
+		}
+	})
+}
+
 // TestBuildPlan_USRmerged verifies the plan for a usr-merged host (the
 // devvm layout): /usr is bind-mounted read-only, the pi install root is
 // bind-mounted read-only, the task dir is the single read-write bind,

@@ -743,6 +743,21 @@ reasons (see below). In that mode the command is uid 0 inside the
 *nested* namespace but still holds no capabilities in the outer one —
 the issue #198 property is unchanged.
 
+Range mode gives the command a **mount namespace** of its own as well
+(issue #310), which is what lets a nested container runtime make the
+mounts it needs (its `shm` tmpfs, its overlay and network mounts); the
+drop's `unshare` creates the user and mount namespaces together, so the
+mount namespace belongs to the nested one and those mounts are legal.
+The jail's own mounts still belong to the outer namespace, and the
+command still holds no capabilities there, so it can neither unmount nor
+rebind one read-write — issue #198's guarantee is untouched. What is new
+is that, in its own namespace, the command can **shadow** a read-only
+path with a tmpfs or a bind of its own. No bytes reach the host, but the
+jail no longer guarantees that the toolchain a task used was the host's,
+any more than bubblewrap does. Guests that do not advertise `podman` are
+unaffected: they get no mount namespace and exactly the jail they had
+before.
+
 Range-mapped jails need three host-side prerequisites, none of which the
 plain jail path requires (all are provisioned by config management):
 `/etc/subuid` and `/etc/subgid` entries for the guest user (without them
@@ -757,10 +772,33 @@ and because the mode is chosen per guest, that now means every task on a
 misconfigured guest fails. So advertise `podman` only where the range is
 provisioned: a guest that owns no subordinate id range should not
 advertise it, and then keeps the single-entry drop and runs its tasks as
-before. In range mode
-the command is uid 0 in the nested namespace, so podman there selects
-the rootful engine and wants a writable container store; where that
-store lives inside the jail is guest provisioning work, not jail code.
+before.
+
+The filesystem half is the jail's own work (issue #310). In range mode the
+command is uid 0 in the nested namespace, and podman there wants the same
+shape of filesystem it would have on any machine: a tmpfs at
+`/sys/fs/cgroup` (the engine probes it with `statfs` before it will run
+anything, and cgroupfs cannot enter a user namespace) and one at `/run`
+(runtime dir, runroot), the container store at
+`/var/lib/containers/storage` on the jail's own filesystem so it lives on
+disk and goes away with the jail, `/etc/containers` copied like the other
+`/etc` sources, and the jail's own `containers.conf` and `storage.conf`
+beside it — `cgroups = "disabled"`, `netns = "none"`, overlay.
+
+That `netns` default is deliberate. The jail creates no network
+namespace, so a container asking for `host` shares the **guest's**, and a
+VM host may well have no packet filter of its own; the jail's config
+makes a container unconnected unless the agent asks otherwise, which is
+overridable per command. Container networking that needs its own
+namespace (pasta, slirp4netns) additionally needs `/dev/net/tun`, which
+the jail binds when the host has it — where it does not, the engine has
+no such option rather than a broken one.
+
+A jail that ran containers leaves files the guest does not own: unpacking
+a layer chowns across the subuid range, and two namespaces down those are
+the host's own subordinate ids. So the cleanup of a range-mapped jail root
+the guest cannot remove is retried from inside a namespace that maps the
+whole range, which is the only way the store does not outlive the task.
 
 The supported util-linux floor for range-mapped tasks is **>= 2.41.6**
 (**>= 2.42.3** on the 2.42 series). Nothing functional needs it — 2.40

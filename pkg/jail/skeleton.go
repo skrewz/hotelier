@@ -81,6 +81,24 @@ func CreateSkeleton(p Plan) error {
 			return fmt.Errorf("copy %s: %w", src, err)
 		}
 	}
+
+	for _, d := range p.Dirs {
+		if err := os.MkdirAll(filepath.Join(p.JailRoot, d), 0o755); err != nil {
+			return fmt.Errorf("create %s: %w", d, err)
+		}
+	}
+
+	// Last, so a jail's own file wins over a host file copied to the same
+	// path (issue #310).
+	for _, f := range p.Files {
+		dst := filepath.Join(p.JailRoot, f.Path)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return fmt.Errorf("create parent of %s: %w", f.Path, err)
+		}
+		if err := os.WriteFile(dst, []byte(f.Content), 0o644); err != nil {
+			return fmt.Errorf("write %s: %w", f.Path, err)
+		}
+	}
 	return nil
 }
 

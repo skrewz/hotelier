@@ -86,5 +86,13 @@ func BuildPlan(f Facts) (Plan, error) {
 			{Old: "usr/lib64", New: "lib64"},
 		}
 	}
+
+	// A jail whose ids are range-mapped exists to run nested containers, so
+	// it gets the filesystem half of what that needs (issue #310). Nothing
+	// else moves: a guest that does not advertise the podman capability
+	// builds exactly the plan it built before.
+	if p.MapGuestRange {
+		addNestedRuntime(&p, f)
+	}
 	return p, nil
 }

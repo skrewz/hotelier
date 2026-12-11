@@ -20,6 +20,12 @@
 // /etc files and the home paths are per-task copies, and /tmp is a fresh
 // tmpfs.
 //
+// One caveat belongs to range-mapped mode only (issue #310): there the
+// command owns a mount namespace, so it can shadow a read-only path with a
+// mount of its own. Nothing reaches the host — the jail's own mounts stay
+// locked against it — but such a task can no longer be shown to have used
+// the host's toolchain.
+//
 // Process model: the guest spawns
 //
 //	unshare --map-root-user --mount --pid --fork --forward-signals \
@@ -28,7 +34,11 @@
 // For tasks that need a nested container runtime (rootless podman, see
 // issue #236) the outer unshare additionally gets --map-auto, mapping
 // the guest user's subuid/subgid block into the outer namespace, and
-// the nested-namespace drop mirrors that whole mapping.
+// the nested-namespace drop mirrors that whole mapping and gives the
+// command a mount namespace of its own. Such a plan also shapes the
+// jail's filesystem for the engine: tmpfs at /sys/fs/cgroup and /run, a
+// writable /var for the container store, /etc/containers copied and the
+// jail's own engine and storage config beside it (issue #310).
 //
 // The unshare(1) binary creates the namespaces and maps the guest's uid
 // to root inside them (no capabilities required). Its forked child —
@@ -43,11 +53,15 @@ package jail
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"hotelier/pkg/fsutil"
 )
@@ -105,6 +119,17 @@ type Link struct {
 	New string `json:"new"`
 }
 
+// File is a file the skeleton writes into the jail root with fixed
+// content, addressed like a mount path (absolute in jail terms, resolved
+// against the jail root). The config files a jail owns are written this
+// way (issue #310), after the copy lists, so a jail file overrides a host
+// file copied to the same path. They are world-readable, and no secret
+// belongs in one.
+type File struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
 // Plan describes a complete jail: where its root lives, what the
 // subprocess's working directory is, and how the root filesystem is
 // assembled. It is built by BuildPlan from host facts (Discover) and is
@@ -122,6 +147,13 @@ type Plan struct {
 	CopyFiles []string `json:"copyFiles,omitempty"`
 	CopyTrees []string `json:"copyTrees,omitempty"`
 	Symlinks  []Link   `json:"symlinks,omitempty"`
+	// Dirs are directories the skeleton creates that are not mount points:
+	// a nested container runtime wants a writable /var whose container store
+	// lives on the jail's own filesystem (issue #310).
+	Dirs []string `json:"dirs,omitempty"`
+	// Files are the jail's own config files (issue #310). Like the copy
+	// lists they are consumed host-side by CreateSkeleton.
+	Files []File `json:"files,omitempty"`
 	// DropToUID is the id the jail child maps itself to in the nested
 	// user namespace before exec (see DropID). Zero means the child
 	// falls back to DropID. Ignored when MapGuestRange is set: the
@@ -247,18 +279,69 @@ func (j *Jail) Plan() Plan { return j.plan }
 // Cleanup removes the jail root. The namespace mounts die with the pi
 // process tree, so this is a forceful RemoveAll; if an orphaned process
 // still pins the mounts the removal fails with EBUSY and is reported. The
-// force matters: the home copies include read-only trees (issue #301).
-func (j *Jail) Cleanup() error { return Cleanup(j.plan.JailRoot) }
+// force matters: the home copies include read-only trees (issue #301). A
+// range-mapped jail that ran containers is finished off through the id map
+// (see cleanup, issue #310).
+func (j *Jail) Cleanup() error { return cleanup(j.plan.JailRoot, j.plan.MapGuestRange) }
 
 // Cleanup removes a jail root directory. A missing root is not an error.
-func Cleanup(root string) error {
+// A caller without a plan (the startup sweep) uses this form: it cannot
+// know whether the jail was range-mapped, so a store it cannot reach is
+// reported rather than retried through a mapping it cannot name.
+func Cleanup(root string) error { return cleanup(root, false) }
+
+func cleanup(root string, rangeMapped bool) error {
 	if root == "" {
 		return nil
 	}
 	if _, err := os.Stat(root); os.IsNotExist(err) {
 		return nil
 	}
-	return fsutil.RemoveAllForce(root)
+	err := removeHostSide(root)
+	if err == nil || !rangeMapped || !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	// A range-mapped jail that ran containers holds files the guest cannot
+	// unlink: unpacking an image layer chowns across the subuid range, and
+	// two namespaces down those ids land on the host's own subordinate ids,
+	// outside what the guest owns (issue #310). This is issue #301's failure
+	// class — leftovers until the disk fills — at about 300 MB a task.
+	return removeAllMapped(root)
+}
+
+// removeHostSide is the host-side removal. It is a variable so the mapping
+// fallback can be exercised without a store the caller cannot reach.
+var removeHostSide = fsutil.RemoveAllForce
+
+// removeAllMapped deletes root from inside a user namespace that maps the
+// guest's whole id range (--map-root-user --map-auto, the same pairing the
+// spawn uses), where every id the store was chowned to is the caller's own.
+// It is the removal the issue #310 probes measured: RemoveAll on such a
+// tree fails, the mapped one succeeds. The path is checked because the
+// command is destructive and runs with widened ownership.
+func removeAllMapped(root string) error {
+	if !filepath.IsAbs(root) || filepath.Clean(root) == "/" {
+		return fmt.Errorf("jail: refusing to remove %q through the id map", root)
+	}
+	unsharePath, err := exec.LookPath("unshare")
+	if err != nil {
+		return fmt.Errorf("jail: locate unshare for the mapped removal: %w", err)
+	}
+	rmPath, err := exec.LookPath("rm")
+	if err != nil {
+		return fmt.Errorf("jail: locate rm for the mapped removal: %w", err)
+	}
+	out, err := mappedRemove([]string{unsharePath, "--map-root-user", "--map-auto", "--", rmPath, "-rf", root})
+	if err != nil {
+		return fmt.Errorf("jail: remove %s through the id map: %w: %s", root, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// mappedRemove runs a mapped-removal command line. It is a variable so a
+// test can pin the argv without deleting anything.
+var mappedRemove = func(argv []string) ([]byte, error) {
+	return exec.Command(argv[0], argv[1:]...).CombinedOutput()
 }
 
 // cleanupPartial removes the jail root a failed setup step left behind. The

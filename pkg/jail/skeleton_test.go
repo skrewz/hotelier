@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -125,6 +126,57 @@ func TestCreateSkeleton(t *testing.T) {
 	}
 	if string(caData) != "CERTDATA" {
 		t.Errorf("copied cert content = %q, want the resolved target content", caData)
+	}
+}
+
+// TestCreateSkeleton_NestedDirsAndFiles verifies the skeleton creates the
+// plan's plain directories and writes the plan's files, and that a file
+// wins over a copy of the same path — which is how the jail overrides a
+// host containers.conf with its own (issue #310).
+func TestCreateSkeleton_NestedDirsAndFiles(t *testing.T) {
+	base := t.TempDir()
+	plan := buildTestPlan(t, base)
+
+	// A host engine config that the jail's own must override.
+	hostConf := filepath.Join(base, "src", "containers.conf")
+	if err := os.WriteFile(hostConf, []byte("host\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan.CopyFiles = append(plan.CopyFiles, hostConf)
+	plan.Dirs = []string{"/var/lib/containers", "/var/tmp", "/var/log"}
+	plan.Files = []File{
+		{Path: "/etc/containers/containers.conf", Content: "jail\n"},
+		{Path: hostConf, Content: "jail wins\n"},
+	}
+
+	if err := CreateSkeleton(plan); err != nil {
+		t.Fatalf("CreateSkeleton: %v", err)
+	}
+	for _, d := range plan.Dirs {
+		fi, err := os.Stat(filepath.Join(plan.JailRoot, d))
+		if err != nil {
+			t.Errorf("dir %s missing: %v", d, err)
+			continue
+		}
+		if !fi.IsDir() {
+			t.Errorf("%s is not a directory", d)
+		}
+	}
+	for _, f := range plan.Files {
+		data, err := os.ReadFile(filepath.Join(plan.JailRoot, f.Path))
+		if err != nil {
+			t.Errorf("file %s missing: %v", f.Path, err)
+			continue
+		}
+		if !strings.HasPrefix(string(data), "jail") {
+			t.Errorf("file %s = %q, want the jail's content (files are written after the copies)", f.Path, data)
+		}
+	}
+	// A written file is world-readable config, not an executable.
+	if fi, err := os.Stat(filepath.Join(plan.JailRoot, "/etc/containers/containers.conf")); err != nil {
+		t.Errorf("containers.conf missing: %v", err)
+	} else if fi.Mode().Perm()&0o111 != 0 {
+		t.Errorf("containers.conf mode = %v, want no exec bits", fi.Mode().Perm())
 	}
 }
 
@@ -265,6 +317,93 @@ func TestJail_Facade(t *testing.T) {
 func TestCleanup_Missing(t *testing.T) {
 	if err := Cleanup(t.TempDir() + "/nope"); err != nil {
 		t.Errorf("Cleanup of a missing root should not fail: %v", err)
+	}
+}
+
+// TestCleanup_RangeMappedFallsBackToTheMap verifies the mapping-aware
+// cleanup (issue #310): when the host-side removal of a range-mapped jail
+// root fails on permissions, because the container store landed on the
+// host's subuids outside the guest's reach, the removal is retried through
+// the id map. A jail that never ran containers removes itself host-side and
+// never pays for the exec.
+func TestCleanup_RangeMappedFallsBackToTheMap(t *testing.T) {
+	origHost, origMapped := removeHostSide, mappedRemove
+	defer func() { removeHostSide, mappedRemove = origHost, origMapped }()
+
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "layer"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var mapped [][]string
+	removeHostSide = func(string) error { return os.ErrPermission }
+	mappedRemove = func(argv []string) ([]byte, error) {
+		mapped = append(mapped, argv)
+		return nil, nil
+	}
+
+	if err := cleanup(root, true); err != nil {
+		t.Fatalf("cleanup(range): %v", err)
+	}
+	if len(mapped) != 1 {
+		t.Fatalf("mapped removals = %d, want 1", len(mapped))
+	}
+	argv := mapped[0]
+	if len(argv) < 6 || argv[1] != "--map-root-user" || argv[2] != "--map-auto" || argv[3] != "--" {
+		t.Errorf("mapped argv = %v, want [unshare --map-root-user --map-auto -- rm -rf <root>]", argv)
+	}
+	if argv[len(argv)-2] != "-rf" || argv[len(argv)-1] != root {
+		t.Errorf("mapped argv tail = %v, want [-rf <root>]", argv[len(argv)-2:])
+	}
+
+	// Without range mode the host-side error stands: a plain jail must not
+	// gain an unshare exec (and a spurious --map-auto failure) on cleanup.
+	mapped = nil
+	if err := cleanup(root, false); err == nil {
+		t.Error("cleanup(plain) should report the host-side failure")
+	}
+	if len(mapped) != 0 {
+		t.Errorf("a plain jail ran a mapped removal: %v", mapped)
+	}
+
+	// A removal that failed for another reason is reported, not retried.
+	mapped = nil
+	removeHostSide = func(string) error { return syscall.ENOTEMPTY }
+	if err := cleanup(root, true); err == nil {
+		t.Error("cleanup should report an unfixable failure")
+	}
+	if len(mapped) != 0 {
+		t.Errorf("an unfixable failure was retried through the map: %v", mapped)
+	}
+}
+
+// TestRemoveAllMapped_RejectsUnsafePaths guards the destructive exec: it
+// must never be handed a relative path, an empty one, or the root.
+func TestRemoveAllMapped_RejectsUnsafePaths(t *testing.T) {
+	for _, root := range []string{"", "relative/dir", "/"} {
+		if err := removeAllMapped(root); err == nil {
+			t.Errorf("removeAllMapped(%q) should refuse", root)
+		}
+	}
+}
+
+// TestRemoveAllMapped_RemovesThroughTheMap runs the real removal where the
+// host can map a range at all: the tree is gone afterwards.
+func TestRemoveAllMapped_RemovesThroughTheMap(t *testing.T) {
+	if !canMapGuestRange() {
+		t.Skip("--map-auto unavailable (no subuid range, uidmap package or passwd entry for this user)")
+	}
+	root := filepath.Join(t.TempDir(), "jail")
+	if err := os.MkdirAll(filepath.Join(root, "storage", "overlay"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "storage", "layer"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeAllMapped(root); err != nil {
+		t.Fatalf("removeAllMapped: %v", err)
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Errorf("%s survived the mapped removal (err=%v)", root, err)
 	}
 }
 
