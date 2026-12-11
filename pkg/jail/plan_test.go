@@ -68,12 +68,9 @@ func TestBuildPlan_NestedRuntimeLayout(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildPlan: %v", err)
 		}
-		// podman's cgroups.IsCgroup2UnifiedMode() is a statfs of
-		// /sys/fs/cgroup whose raw errno it returns — without the path the
-		// engine dies with a bare "no such file or directory" even for
-		// `podman version`. cgroupfs and sysfs can never enter a user
-		// namespace, so a tmpfs there is the only option (crun reads
-		// TMPFS_MAGIC there as cgroup v1 and carries on).
+		// The engine probes /sys/fs/cgroup with a statfs before it will run
+		// anything, and cgroupfs cannot enter a user namespace: see the note
+		// on that mount in containers.go.
 		if m := mountAt(p, "/sys/fs/cgroup"); m.Kind != MountTmpfs {
 			t.Errorf("/sys/fs/cgroup mount = %+v, want tmpfs", m)
 		}
@@ -81,8 +78,7 @@ func TestBuildPlan_NestedRuntimeLayout(t *testing.T) {
 		if m := mountAt(p, "/run"); m.Kind != MountTmpfs {
 			t.Errorf("/run mount = %+v, want tmpfs", m)
 		}
-		// Writable directories on the jail's own filesystem: the container
-		// store belongs on disk, not in a tmpfs (a store costs ~300 MB).
+		// Writable directories on the jail's own filesystem.
 		for _, want := range []string{"/var/lib/containers", "/var/tmp", "/var/log"} {
 			if !contains(p.Dirs, want) {
 				t.Errorf("Dirs missing %s: %v", want, p.Dirs)
@@ -98,10 +94,8 @@ func TestBuildPlan_NestedRuntimeLayout(t *testing.T) {
 		if !ok {
 			t.Fatalf("Files missing /etc/containers/containers.conf: %v", p.Files)
 		}
-		// No cgroup of its own to own in the jail, and no network by
-		// default, because the jail creates no network namespace and a
-		// container asking for the host's would be reachable on the guest
-		// network. An agent can still ask for one on the command line.
+		// What the jail promises the engine is pinned here; why each setting
+		// is what it is is on the constants in containers.go.
 		for _, want := range []string{`cgroups = "disabled"`, `netns = "none"`} {
 			if !strings.Contains(containersConf, want) {
 				t.Errorf("containers.conf missing %s:\n%s", want, containersConf)
@@ -111,8 +105,6 @@ func TestBuildPlan_NestedRuntimeLayout(t *testing.T) {
 		if !ok {
 			t.Fatalf("Files missing /etc/containers/storage.conf: %v", p.Files)
 		}
-		// The store lives inside the jail, so the task owns it and it goes
-		// away with the jail; vfs would cost 1.6 GB where overlay costs 304 MB.
 		for _, want := range []string{`graphroot = "/var/lib/containers/storage"`, `driver = "overlay"`} {
 			if !strings.Contains(storageConf, want) {
 				t.Errorf("storage.conf missing %s:\n%s", want, storageConf)
@@ -170,6 +162,23 @@ func TestBuildPlan_NestedRuntimeLayout(t *testing.T) {
 			t.Errorf("plain jail gained nested entries: trees=%v nodes=%v", p.CopyTrees, p.DevNodes)
 		}
 	})
+}
+
+// TestBuildPlan_JailRootPassesTheRemovalGuard ties the destructive removal's
+// containment check to the path the plan actually builds: if the two ever
+// disagree, mapped cleanup would start refusing real jails and issue #310's
+// store would outlive the task again.
+func TestBuildPlan_JailRootPassesTheRemovalGuard(t *testing.T) {
+	p, err := BuildPlan(Facts{
+		TaskDir: "/home/guest/tasks/task-1",
+		PiRoot:  "/usr/local/lib/node_modules",
+	})
+	if err != nil {
+		t.Fatalf("BuildPlan: %v", err)
+	}
+	if !isJailRoot(p.JailRoot) {
+		t.Errorf("the plan's jail root %q would be refused by the mapped removal", p.JailRoot)
+	}
 }
 
 // TestBuildPlan_USRmerged verifies the plan for a usr-merged host (the

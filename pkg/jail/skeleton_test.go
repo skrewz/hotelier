@@ -2,6 +2,8 @@ package jail
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"log"
 	"os"
@@ -330,18 +332,21 @@ func TestCleanup_RangeMappedFallsBackToTheMap(t *testing.T) {
 	origHost, origMapped := removeHostSide, mappedRemove
 	defer func() { removeHostSide, mappedRemove = origHost, origMapped }()
 
-	root := t.TempDir()
+	root := filepath.Join(t.TempDir(), "task-1.jail")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(root, "layer"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var mapped [][]string
 	removeHostSide = func(string) error { return os.ErrPermission }
-	mappedRemove = func(argv []string) ([]byte, error) {
+	mappedRemove = func(_ context.Context, argv []string) ([]byte, error) {
 		mapped = append(mapped, argv)
 		return nil, nil
 	}
 
-	if err := cleanup(root, true); err != nil {
+	if _, err := cleanup(root, true); err != nil {
 		t.Fatalf("cleanup(range): %v", err)
 	}
 	if len(mapped) != 1 {
@@ -358,7 +363,7 @@ func TestCleanup_RangeMappedFallsBackToTheMap(t *testing.T) {
 	// Without range mode the host-side error stands: a plain jail must not
 	// gain an unshare exec (and a spurious --map-auto failure) on cleanup.
 	mapped = nil
-	if err := cleanup(root, false); err == nil {
+	if _, err := cleanup(root, false); err == nil {
 		t.Error("cleanup(plain) should report the host-side failure")
 	}
 	if len(mapped) != 0 {
@@ -368,7 +373,7 @@ func TestCleanup_RangeMappedFallsBackToTheMap(t *testing.T) {
 	// A removal that failed for another reason is reported, not retried.
 	mapped = nil
 	removeHostSide = func(string) error { return syscall.ENOTEMPTY }
-	if err := cleanup(root, true); err == nil {
+	if _, err := cleanup(root, true); err == nil {
 		t.Error("cleanup should report an unfixable failure")
 	}
 	if len(mapped) != 0 {
@@ -376,10 +381,115 @@ func TestCleanup_RangeMappedFallsBackToTheMap(t *testing.T) {
 	}
 }
 
-// TestRemoveAllMapped_RejectsUnsafePaths guards the destructive exec: it
-// must never be handed a relative path, an empty one, or the root.
+// TestCleanup_MappedFailureNamesBothRemovals verifies the error a failed
+// mapped removal carries: the mapped failure (what did not work) and the
+// host-side permission error (why the fallback ran at all).
+func TestCleanup_MappedFailureNamesBothRemovals(t *testing.T) {
+	origHost, origMapped := removeHostSide, mappedRemove
+	defer func() { removeHostSide, mappedRemove = origHost, origMapped }()
+
+	root := filepath.Join(t.TempDir(), "task-1.jail")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	removeHostSide = func(string) error { return os.ErrPermission }
+	mappedRemove = func(context.Context, []string) ([]byte, error) {
+		return []byte("rm: Permission denied"), errors.New("exit status 1")
+	}
+
+	mapped, err := cleanup(root, true)
+	if !mapped {
+		t.Error("the mapped removal should be reported as the one that ran")
+	}
+	if err == nil {
+		t.Fatal("a failed mapped removal should be an error")
+	}
+	for _, want := range []string{"exit status 1", "host-side removal failed first"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q should name %q", err, want)
+		}
+	}
+}
+
+// TestJail_Cleanup_JournalsTheMappedRemoval verifies a removal that had to
+// go through the widened id map leaves a line in the journal: a few hundred
+// megabytes deleted that way is what whoever reads the guest's disk usage
+// next is looking for.
+func TestJail_Cleanup_JournalsTheMappedRemoval(t *testing.T) {
+	origHost, origMapped := removeHostSide, mappedRemove
+	defer func() { removeHostSide, mappedRemove = origHost, origMapped }()
+
+	root := filepath.Join(t.TempDir(), "task-1.jail")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	removeHostSide = func(string) error { return os.ErrPermission }
+	mappedRemove = func(context.Context, []string) ([]byte, error) { return nil, nil }
+
+	var journal bytes.Buffer
+	j := NewJail(log.New(&journal, "", 0))
+	j.plan = Plan{JailRoot: root, MapGuestRange: true}
+	if err := j.Cleanup(); err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	if got := journal.String(); !strings.Contains(got, "through the id map") || !strings.Contains(got, root) {
+		t.Errorf("journal should name %s and the mapped removal, got %q", root, got)
+	}
+}
+
+// TestRemoveAllMapped_BoundsTheRemovalByDeadline verifies the one subprocess
+// in the cleanup path gets a deadline (issue #301): a removal that never
+// returns must surface as an error rather than hang the task's finish.
+func TestRemoveAllMapped_BoundsTheRemovalByDeadline(t *testing.T) {
+	origMapped := mappedRemove
+	defer func() { mappedRemove = origMapped }()
+
+	var hasDeadline bool
+	mappedRemove = func(ctx context.Context, _ []string) ([]byte, error) {
+		_, hasDeadline = ctx.Deadline()
+		return nil, nil
+	}
+	if err := removeAllMapped("/home/guest/tasks/task-1.jail"); err != nil {
+		t.Fatalf("removeAllMapped: %v", err)
+	}
+	if !hasDeadline {
+		t.Error("the mapped removal must run under a context with a deadline")
+	}
+}
+
+// TestIsJailRoot is the positive containment check the mapped removal runs
+// through: the shape a jail root has, and the paths that merely happen to be
+// deletable (issue #310).
+func TestIsJailRoot(t *testing.T) {
+	for _, root := range []string{
+		"/home/guest/tasks/task-1.jail",
+		"/var/lib/hotelier/tasks/deep/nested/task-9.jail",
+	} {
+		if !isJailRoot(root) {
+			t.Errorf("isJailRoot(%q) = false, want true", root)
+		}
+	}
+	for _, root := range []string{
+		"", "relative/task-1.jail", "/", "/home", "/var", "/etc",
+		"/home/guest/tasks/task-1", "/home/guest/tasks/", "/home/guest/tasks/task-1.jail/",
+		"/home/guest/tasks/x.jail/..", ".jail",
+	} {
+		if isJailRoot(root) {
+			t.Errorf("isJailRoot(%q) = true, want false", root)
+		}
+	}
+}
+
+// TestRemoveAllMapped_RejectsUnsafePaths guards the destructive exec: it is
+// handed a positive containment check, not a list of obviously catastrophic
+// paths, so anything without the shape of a jail root is refused — including
+// a deletable directory above one and a trailing separator, which would have
+// rm follow a symlinked root.
 func TestRemoveAllMapped_RejectsUnsafePaths(t *testing.T) {
-	for _, root := range []string{"", "relative/dir", "/"} {
+	for _, root := range []string{
+		"", "relative/dir", "/", "/home", "/var", "/home/guest/tasks",
+		"/home/guest/tasks/task-1", "/home/guest/tasks/task-1.jail/",
+	} {
 		if err := removeAllMapped(root); err == nil {
 			t.Errorf("removeAllMapped(%q) should refuse", root)
 		}
@@ -392,7 +502,7 @@ func TestRemoveAllMapped_RemovesThroughTheMap(t *testing.T) {
 	if !canMapGuestRange() {
 		t.Skip("--map-auto unavailable (no subuid range, uidmap package or passwd entry for this user)")
 	}
-	root := filepath.Join(t.TempDir(), "jail")
+	root := filepath.Join(t.TempDir(), "task-1.jail")
 	if err := os.MkdirAll(filepath.Join(root, "storage", "overlay"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +540,7 @@ func TestJailCleanupPartial_JournalsAnUnremovableRoot(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(tasks, 0o755) })
 
 	var journal bytes.Buffer
-	NewJail(log.New(&journal, "", 0)).cleanupPartial(root)
+	NewJail(log.New(&journal, "", 0)).cleanupPartial(root, false)
 
 	if got := journal.String(); !strings.Contains(got, root) {
 		t.Errorf("journal should name the partial jail root %s that could not be removed, got %q", root, got)

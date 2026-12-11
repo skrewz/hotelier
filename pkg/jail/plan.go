@@ -18,7 +18,7 @@ func BuildPlan(f Facts) (Plan, error) {
 	}
 
 	p := Plan{
-		JailRoot: f.TaskDir + ".jail",
+		JailRoot: f.TaskDir + jailRootSuffix,
 		// The task dir is mounted at the fixed jail path /task (not at
 		// its host path): a /tmp tmpfs would hide a mount under /tmp,
 		// and /task is short and predictable for the agent.
