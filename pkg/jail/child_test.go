@@ -313,6 +313,69 @@ func TestJail_RunChild_DevFailure(t *testing.T) {
 	}
 }
 
+// TestJail_RunChild_NestedDevNode covers the nested device node #310 called
+// out as broken — setupDev could not bind one because it never created the
+// node's parent — in a plain, non-range jail. The range probe covers it too,
+// but only on a host with both a subuid range and /dev/net/tun; this needs
+// only the node, so the parent creation is pinned wherever tun exists.
+func TestJail_RunChild_NestedDevNode(t *testing.T) {
+	if ok, reason := CanJail(); !ok {
+		t.Skipf("unprivileged namespaces unavailable: %s", reason)
+	}
+	if _, err := os.Stat("/dev/net/tun"); err != nil {
+		t.Skipf("host has no /dev/net/tun: %v", err)
+	}
+
+	base := t.TempDir()
+	taskDir := filepath.Join(base, "task")
+	if err := os.MkdirAll(filepath.Join(taskDir, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	probe := filepath.Join(taskDir, "bin", "probe")
+	script := "#!/bin/sh\n" +
+		"[ -c /dev/net/tun ] && echo TUN_VISIBLE || echo TUN_MISSING\n" +
+		"head -c1 /dev/zero >/dev/null 2>&1 && echo ZERO_OK || echo ZERO_FAIL\n"
+	if err := os.WriteFile(probe, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	plan := Plan{
+		JailRoot: filepath.Join(base, "task.jail"),
+		Cwd:      "/task",
+		Mounts: []Mount{
+			{Kind: MountTmpfs, Path: "/dev", Opts: "mode=755", Flags: int(unix.MS_NODEV)},
+			{Kind: MountBindRO, Path: "/usr", Src: "/usr"},
+			{Kind: MountBindRW, Path: "/task", Src: taskDir},
+			{Kind: MountTmpfs, Path: "/tmp"},
+			{Kind: MountProc, Path: "/proc"},
+		},
+		DevNodes: []string{"net/tun", "null", "zero"},
+		Symlinks: []Link{
+			{Old: "usr/bin", New: "bin"},
+			{Old: "usr/lib", New: "lib"},
+			{Old: "usr/lib64", New: "lib64"},
+		},
+	}
+	if err := CreateSkeleton(plan); err != nil {
+		t.Fatalf("CreateSkeleton: %v", err)
+	}
+	if err := WriteSpec(plan); err != nil {
+		t.Fatalf("WriteSpec: %v", err)
+	}
+	t.Cleanup(func() { _ = Cleanup(plan.JailRoot) })
+
+	s, err := runJailChild(t, plan, taskDir, "/task/bin/probe")
+	if err != nil {
+		t.Fatalf("jail child should bind a nested dev node:\n%s", s)
+	}
+	if !strings.Contains(s, "TUN_VISIBLE") {
+		t.Errorf("/dev/net/tun was not visible in the jail (its parent was not created):\n%s", s)
+	}
+	if !strings.Contains(s, "ZERO_OK") {
+		t.Errorf("the base nodes went missing beside the nested one:\n%s", s)
+	}
+}
+
 // TestMirroredMapArgs verifies the range-mode drop mappings (issue
 // #236): each entry of the outer namespace's uid/gid maps is mirrored
 // into a nested-namespace range "inner:inner:count" (the outer field
