@@ -1184,7 +1184,7 @@ func (h *PIHandler) setupJail(taskDir, taskID string, taskTags []string, sendLog
 	j := jail.NewJail(h.log)
 	h.log.Printf("[JAIL] setting up jail for task %s", taskID)
 	if mapGuestRange {
-		h.log.Printf("[JAIL] task %s: range-mapped jail mode (issue #236); guest tags %v, task tags %v", taskID, h.tags, taskTags)
+		h.log.Printf("[JAIL] task %s: range-mapped jail mode (issue #236); guest tags %v, task tags %v; the command owns a mount namespace, so its toolchain view can be shadowed and its binaries are not attestable (issue #310)", taskID, h.tags, taskTags)
 	}
 	_ = sendLog(LogEntry{TaskID: taskID, Line: "Setting up namespace jail", Level: "system"})
 	if err := j.Setup(taskDir, homeDir, piPath, h.homeCopies, mapGuestRange); err != nil {

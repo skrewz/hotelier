@@ -85,8 +85,8 @@ var etcFiles = []string{
 // effort — missing nodes are skipped). /dev/ptmx and /dev/pts are not
 // listed: the jail child mounts a fresh devpts and creates the /dev/ptmx
 // symlink itself. /dev/net/tun is not listed either: only a jail that runs
-// nested containers needs it, so it lives in nestedDevNodes and a plain
-// jail's /dev stays exactly as it was (issue #310).
+// nested containers needs it, so plan.go adds it to that mode alone and a
+// plain jail's /dev stays exactly as it was (issue #310).
 var devNodeNames = []string{
 	"null",
 	"zero",

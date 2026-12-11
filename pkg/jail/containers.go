@@ -35,11 +35,6 @@ package jail
 // under /run so it is on disk, and so removing the jail root removes it.
 var nestedDirs = []string{"/var/lib/containers", "/var/tmp", "/var/log"}
 
-// nestedDevNodes are the device nodes only a nested container runtime
-// needs. Unlike the base set they are nested paths, so the jail child has
-// to create the parent directory before binding the node.
-var nestedDevNodes = []string{"net/tun"}
-
 // nestedContainersConf is the jail's engine config. cgroups are disabled
 // because the jail's command has no cgroup of its own to own (the tmpfs at
 // /sys/fs/cgroup exists only to answer the statfs); netns is "none" because
@@ -48,6 +43,13 @@ var nestedDevNodes = []string{"net/tun"}
 // that wants a network asks for one on the command line, which overrides
 // this file ([containers] netns is the key containers.conf documents as
 // "mapped to the --network argument"; there is no network key there).
+//
+// "disabled" is a price worth naming: nested containers here are placed in
+// no per-task cgroup, so their CPU and memory use is bounded only by the
+// whole guest, and the ~300 MB graphroot sits on the guest's filesystem with
+// no quota either. Giving a jail a real slice of its own is jail work that
+// has not been done (issue #310), so nothing here should read as if the
+// accounting existed.
 const nestedContainersConf = `# Written by the hotelier jail for a range-mapped task (issue #310).
 # This file belongs to the task: it disappears with the jail.
 [containers]
@@ -87,6 +89,8 @@ func addNestedRuntime(p *Plan, f Facts) {
 		p.CopyTrees = append(p.CopyTrees, "/etc/containers")
 	}
 	if f.HasTunNode {
-		p.DevNodes = append(p.DevNodes, nestedDevNodes...)
+		// Unlike the base set this node is a nested path, so the jail child
+		// has to create its parent before binding it (see setupDev).
+		p.DevNodes = append(p.DevNodes, "net/tun")
 	}
 }

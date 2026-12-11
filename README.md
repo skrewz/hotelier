@@ -754,9 +754,13 @@ rebind one read-write — issue #198's guarantee is untouched. What is new
 is that, in its own namespace, the command can **shadow** a read-only
 path with a tmpfs or a bind of its own. No bytes reach the host, but the
 jail no longer guarantees that the toolchain a task used was the host's,
-any more than bubblewrap does. Guests that do not advertise `podman` are
-unaffected: they get no mount namespace and exactly the jail they had
-before.
+any more than bubblewrap does — and it is every task on such a guest that
+loses that, not only the tasks that run containers: the mode is a property
+of the machine (issue #306), and the mount namespace comes with it. The
+journal's `jail ready` line therefore carries `mode=range-nesting`, so a
+consumer of a task's outputs can treat the binaries it used as unaudited.
+Guests that do not advertise `podman` are unaffected: they get no mount
+namespace and exactly the jail they had before.
 
 Range-mapped jails need three host-side prerequisites, none of which the
 plain jail path requires (all are provisioned by config management):
@@ -794,11 +798,22 @@ namespace (pasta, slirp4netns) additionally needs `/dev/net/tun`, which
 the jail binds when the host has it — where it does not, the engine has
 no such option rather than a broken one.
 
+What the jail does **not** give a nested container is any accounting:
+`cgroups = "disabled"` means the engine places nothing in a slice of its
+own, so a container's CPU and memory use is bounded only by the whole
+guest, and its ~300 MB store sits on the guest's filesystem with no quota
+beside it. Both are jail work that has not been done, not a property of
+nested containers themselves.
+
 A jail that ran containers leaves files the guest does not own: unpacking
 a layer chowns across the subuid range, and two namespaces down those are
 the host's own subordinate ids. So the cleanup of a range-mapped jail root
 the guest cannot remove is retried from inside a namespace that maps the
 whole range, which is the only way the store does not outlive the task.
+That removal runs with widened ownership, so it accepts only a path shaped
+like a jail root (absolute, cleaned, `<task dir>.jail`), and it runs under
+a deadline: a removal that stops returning arrives as an error the cleanup
+path already knows how to escalate, not as a task that never finishes.
 
 The supported util-linux floor for range-mapped tasks is **>= 2.41.6**
 (**>= 2.42.3** on the 2.42 series). Nothing functional needs it — 2.40
