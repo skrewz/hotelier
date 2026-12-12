@@ -35,7 +35,12 @@ package jail
 // under /run so it is on disk, and so removing the jail root removes it.
 var nestedDirs = []string{"/var/lib/containers", "/var/tmp", "/var/log"}
 
-// nestedContainersConf is the jail's engine config. cgroups are disabled
+// nestedContainersConf is the jail's engine config, written as a drop-in
+// under /etc/containers/containers.conf.d rather than as the main
+// containers.conf: containers.conf(5) reads the main file first and the
+// drop-ins after it, later overriding earlier, so the jail wins on the two
+// keys below while whatever else the guest hardened in its own
+// containers.conf survives beside them. cgroups are disabled
 // because the jail's command has no cgroup of its own to own (the tmpfs at
 // /sys/fs/cgroup exists only to answer the statfs); netns is "none" because
 // the jail creates no network namespace, so a container asking for "host"
@@ -69,10 +74,11 @@ runroot = "/run/containers/storage"
 `
 
 // nestedContainersFiles are the jail's own engine and storage configs.
-// They are written after the copy lists, so the jail's words win over a
-// host containers.conf copied in beside them.
+// The engine's rides in as a containers.conf.d drop-in so it overrides a
+// host containers.conf without replacing it; storage.conf has no drop-in
+// directory, so it is the jail's own file outright.
 var nestedContainersFiles = []File{
-	{Path: "/etc/containers/containers.conf", Content: nestedContainersConf},
+	{Path: "/etc/containers/containers.conf.d/99-hotelier-jail.conf", Content: nestedContainersConf},
 	{Path: "/etc/containers/storage.conf", Content: nestedStorageConf},
 }
 

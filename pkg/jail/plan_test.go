@@ -85,14 +85,16 @@ func TestBuildPlan_NestedRuntimeLayout(t *testing.T) {
 			}
 		}
 		// policy.json and registries.conf come from the host; the jail's own
-		// engine and storage config are written alongside them.
+		// engine config rides in as a containers.conf.d drop-in, so a host
+		// main file survives beside it, and its storage config is written
+		// alongside.
 		if !contains(p.CopyTrees, "/etc/containers") {
 			t.Errorf("CopyTrees missing /etc/containers: %v", p.CopyTrees)
 		}
 		conf := fileContents(p.Files)
-		containersConf, ok := conf["/etc/containers/containers.conf"]
+		containersConf, ok := conf["/etc/containers/containers.conf.d/99-hotelier-jail.conf"]
 		if !ok {
-			t.Fatalf("Files missing /etc/containers/containers.conf: %v", p.Files)
+			t.Fatalf("Files missing the jail's containers.conf.d drop-in: %v", p.Files)
 		}
 		// What the jail promises the engine is pinned here; why each setting
 		// is what it is is on the constants in containers.go.

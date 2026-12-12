@@ -786,8 +786,11 @@ anything, and cgroupfs cannot enter a user namespace) and one at `/run`
 (runtime dir, runroot), the container store at
 `/var/lib/containers/storage` on the jail's own filesystem so it lives on
 disk and goes away with the jail, `/etc/containers` copied like the other
-`/etc` sources, and the jail's own `containers.conf` and `storage.conf`
-beside it — `cgroups = "disabled"`, `netns = "none"`, overlay.
+`/etc` sources, the jail's engine config written as a
+`containers.conf.d/99-hotelier-jail.conf` drop-in (so a guest's own
+`containers.conf` survives underneath it, with the jail overriding only
+the keys it needs) and the jail's own `storage.conf` beside that —
+`cgroups = "disabled"`, `netns = "none"`, overlay.
 
 That `netns` default is deliberate. The jail creates no network
 namespace, so a container asking for `host` shares the **guest's**, and a

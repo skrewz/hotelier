@@ -133,13 +133,13 @@ func TestCreateSkeleton(t *testing.T) {
 
 // TestCreateSkeleton_NestedDirsAndFiles verifies the skeleton creates the
 // plan's plain directories and writes the plan's files, and that a file
-// wins over a copy of the same path — which is how the jail overrides a
-// host containers.conf with its own (issue #310).
+// wins over a copy of the same path — the mechanism that lets the jail's
+// containers.conf.d drop-in outrank a host config (issue #310).
 func TestCreateSkeleton_NestedDirsAndFiles(t *testing.T) {
 	base := t.TempDir()
 	plan := buildTestPlan(t, base)
 
-	// A host engine config that the jail's own must override.
+	// A host engine config that the jail's drop-in must not clobber.
 	hostConf := filepath.Join(base, "src", "containers.conf")
 	if err := os.WriteFile(hostConf, []byte("host\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -147,7 +147,7 @@ func TestCreateSkeleton_NestedDirsAndFiles(t *testing.T) {
 	plan.CopyFiles = append(plan.CopyFiles, hostConf)
 	plan.Dirs = []string{"/var/lib/containers", "/var/tmp", "/var/log"}
 	plan.Files = []File{
-		{Path: "/etc/containers/containers.conf", Content: "jail\n"},
+		{Path: "/etc/containers/containers.conf.d/99-hotelier-jail.conf", Content: "jail\n"},
 		{Path: hostConf, Content: "jail wins\n"},
 	}
 
@@ -175,10 +175,10 @@ func TestCreateSkeleton_NestedDirsAndFiles(t *testing.T) {
 		}
 	}
 	// A written file is world-readable config, not an executable.
-	if fi, err := os.Stat(filepath.Join(plan.JailRoot, "/etc/containers/containers.conf")); err != nil {
-		t.Errorf("containers.conf missing: %v", err)
+	if fi, err := os.Stat(filepath.Join(plan.JailRoot, "/etc/containers/containers.conf.d/99-hotelier-jail.conf")); err != nil {
+		t.Errorf("the jail's drop-in is missing: %v", err)
 	} else if fi.Mode().Perm()&0o111 != 0 {
-		t.Errorf("containers.conf mode = %v, want no exec bits", fi.Mode().Perm())
+		t.Errorf("drop-in mode = %v, want no exec bits", fi.Mode().Perm())
 	}
 }
 
