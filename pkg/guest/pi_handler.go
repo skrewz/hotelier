@@ -1190,7 +1190,7 @@ func (h *PIHandler) setupJail(taskDir, taskID string, taskTags []string, sendLog
 	if err := j.Setup(taskDir, homeDir, piPath, h.homeCopies, mapGuestRange); err != nil {
 		return nil, fmt.Errorf("set up jail: %w", err)
 	}
-	h.log.Printf("[JAIL] jail ready for task %s at %s", taskID, j.Path())
+	h.log.Printf("[JAIL] jail ready for task %s at %s mode=%s", taskID, j.Path(), j.Plan().Mode())
 	return j, nil
 }
 

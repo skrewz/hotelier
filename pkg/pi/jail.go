@@ -25,7 +25,7 @@ import "hotelier/pkg/jail"
 // guestBin is the guest binary to re-exec (os.Executable()); specPath is
 // the jail spec file on the host; piBin and piArgs are the command to
 // exec inside the jail. mapGuestRange selects the range-mapped mode
-// (issue #236), whose flags come from jail.RangeMapFlags: the same pairing
+// (issue #236), whose flags come from jail.RangeMapFlags(): the same pairing
 // the jail's mapped removal runs with, so the removal keeps reaching the
 // files this spawn creates (issue #310). The functional floor is
 // util-linux 2.40 (the drop passes repeated --map-users/--map-groups
@@ -42,7 +42,7 @@ func BuildJailCommand(guestBin, specPath, piBin string, mapGuestRange bool, piAr
 		// the single-UID mapping intact and the range above it. The pair
 		// comes from the jail package so the spawn and the mapped removal
 		// cannot disagree about the mapping (issue #310).
-		cmd = append(cmd, jail.RangeMapFlags...)
+		cmd = append(cmd, jail.RangeMapFlags()...)
 	} else {
 		cmd = append(cmd, "--map-root-user")
 	}

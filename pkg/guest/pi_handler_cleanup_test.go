@@ -8,8 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"hotelier/pkg/jail"
 )
 
 // makeReadOnlySubtree creates a directory tree shaped like the Go module
@@ -75,27 +73,6 @@ func TestPIHandler_CleanupTaskDir_RemovesReadOnlyTree(t *testing.T) {
 	}
 	if _, err := os.Stat(taskDir); !os.IsNotExist(err) {
 		t.Errorf("task dir with read-only tree should be gone, stat err=%v", err)
-	}
-}
-
-// TestJailCleanupRemovesReadOnlyTree verifies that a jail root holding a
-// read-only tree is removed (issue #301). It lives here rather than in
-// pkg/jail to reuse the fixture above instead of rebuilding the tree.
-func TestJailCleanupRemovesReadOnlyTree(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("running as root; directory permissions are not enforced")
-	}
-	root := filepath.Join(t.TempDir(), "task-1-abc.jail")
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		t.Fatalf("create jail root: %v", err)
-	}
-	makeReadOnlySubtree(t, filepath.Join(root, "home", "guestuser"))
-
-	if err := jail.Cleanup(root); err != nil {
-		t.Fatalf("jail.Cleanup failed: %v", err)
-	}
-	if _, err := os.Stat(root); !os.IsNotExist(err) {
-		t.Errorf("jail root should be gone, stat err=%v", err)
 	}
 }
 

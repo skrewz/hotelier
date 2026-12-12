@@ -813,7 +813,12 @@ whole range, which is the only way the store does not outlive the task.
 That removal runs with widened ownership, so it accepts only a path shaped
 like a jail root (absolute, cleaned, `<task dir>.jail`), and it runs under
 a deadline: a removal that stops returning arrives as an error the cleanup
-path already knows how to escalate, not as a task that never finishes.
+path already knows how to escalate, not as a task that never finishes. The
+startup sweep that reaps task directories a hard-killed guest left behind
+is not one of those paths: it force-removes `tasks/*` without a plan, so it
+never learns a leftover's mode and a range-mapped store survives it, named
+only in the guest's `[SWEEP]` journal line. Clearing one is a manual
+`unshare --map-root-user --map-auto -- rm -rf <task dir>.jail`.
 
 The supported util-linux floor for range-mapped tasks is **>= 2.41.6**
 (**>= 2.42.3** on the 2.42 series). Nothing functional needs it — 2.40

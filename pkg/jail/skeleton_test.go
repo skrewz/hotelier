@@ -315,10 +315,41 @@ func TestJail_Facade(t *testing.T) {
 	}
 }
 
-// TestCleanup_Missing verifies Cleanup is a no-op for a missing root.
+// TestCleanup_Missing verifies cleanup is a no-op for a missing root.
 func TestCleanup_Missing(t *testing.T) {
-	if err := Cleanup(t.TempDir() + "/nope"); err != nil {
-		t.Errorf("Cleanup of a missing root should not fail: %v", err)
+	if _, err := cleanup(t.TempDir()+"/nope", false); err != nil {
+		t.Errorf("cleanup of a missing root should not fail: %v", err)
+	}
+}
+
+// TestCleanup_RemovesReadOnlyTree verifies the host-side removal of a jail
+// root holding read-only trees (issue #301): the home copies include the Go
+// module cache, whose directories are 0555, and a removal that could not
+// pass them would leave the whole jail behind.
+func TestCleanup_RemovesReadOnlyTree(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root; directory permissions are not enforced")
+	}
+	root := filepath.Join(t.TempDir(), "task-1.jail")
+	mod := filepath.Join(root, "home", "guestuser", "go", "pkg", "mod", "example@v1.0.0")
+	if err := os.MkdirAll(mod, 0o755); err != nil {
+		t.Fatalf("create module cache: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(mod, "README"), []byte("x"), 0o444); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	if err := os.Chmod(filepath.Dir(mod), 0o555); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	if err := os.Chmod(mod, 0o555); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+
+	if _, err := cleanup(root, false); err != nil {
+		t.Fatalf("cleanup: %v", err)
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Errorf("jail root should be gone, stat err=%v", err)
 	}
 }
 
@@ -480,19 +511,23 @@ func TestIsJailRoot(t *testing.T) {
 	}
 }
 
-// TestRemoveAllMapped_RejectsUnsafePaths guards the destructive exec: it is
-// handed a positive containment check, not a list of obviously catastrophic
-// paths, so anything without the shape of a jail root is refused — including
-// a deletable directory above one and a trailing separator, which would have
-// rm follow a symlinked root.
-func TestRemoveAllMapped_RejectsUnsafePaths(t *testing.T) {
-	for _, root := range []string{
-		"", "relative/dir", "/", "/home", "/var", "/home/guest/tasks",
-		"/home/guest/tasks/task-1", "/home/guest/tasks/task-1.jail/",
-	} {
-		if err := removeAllMapped(root); err == nil {
-			t.Errorf("removeAllMapped(%q) should refuse", root)
-		}
+// TestRemoveAllMapped_RefusesBeforeTheExec pins the delegation only: the
+// shape that makes a path a jail root is TestIsJailRoot's table, so this one
+// asks just that a path without it never reaches the command.
+func TestRemoveAllMapped_RefusesBeforeTheExec(t *testing.T) {
+	origMapped := mappedRemove
+	defer func() { mappedRemove = origMapped }()
+
+	var ran [][]string
+	mappedRemove = func(_ context.Context, argv []string) ([]byte, error) {
+		ran = append(ran, argv)
+		return nil, nil
+	}
+	if err := removeAllMapped("relative/task-1.jail"); err == nil {
+		t.Error("removeAllMapped should refuse a path that is not a jail root")
+	}
+	if len(ran) != 0 {
+		t.Errorf("a refused path ran the mapped removal anyway: %v", ran)
 	}
 }
 
@@ -540,7 +575,13 @@ func TestJailCleanupPartial_JournalsAnUnremovableRoot(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(tasks, 0o755) })
 
 	var journal bytes.Buffer
-	NewJail(log.New(&journal, "", 0)).cleanupPartial(root, false)
+	origMapped := mappedRemove
+	defer func() { mappedRemove = origMapped }()
+	mappedRemove = func(context.Context, []string) ([]byte, error) {
+		t.Error("a partial skeleton has no store, so the mapped removal must not run")
+		return nil, nil
+	}
+	NewJail(log.New(&journal, "", 0)).cleanupPartial(root)
 
 	if got := journal.String(); !strings.Contains(got, root) {
 		t.Errorf("journal should name the partial jail root %s that could not be removed, got %q", root, got)

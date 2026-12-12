@@ -349,6 +349,24 @@ func TestBuildPlan_RequiresTaskDirAndPiRoot(t *testing.T) {
 	}
 }
 
+// TestPlanMode pins the mode= field the journal carries. The README makes it
+// a contract — a consumer of a task's outputs treats a range-nesting task's
+// binaries as unaudited — so the strings are written out here rather than
+// taken from the constants a rename would move along with the code.
+func TestPlanMode(t *testing.T) {
+	for _, tc := range []struct {
+		plan Plan
+		want string
+	}{
+		{Plan{}, "single"},
+		{Plan{MapGuestRange: true}, "range-nesting"},
+	} {
+		if got := tc.plan.Mode(); got != tc.want {
+			t.Errorf("Plan(mapGuestRange=%v).Mode() = %q, want %q", tc.plan.MapGuestRange, got, tc.want)
+		}
+	}
+}
+
 func contains(ss []string, s string) bool {
 	for _, x := range ss {
 		if x == s {

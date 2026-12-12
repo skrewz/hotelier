@@ -78,14 +78,16 @@ import (
 // mirrors the typical guest uid.
 const DropID = 1000
 
-// RangeMapFlags are the unshare(1) arguments that map a user's own id and
-// their whole subordinate id range into a new user namespace (unshare(1)).
-// They are a pairing: the spawn that builds a jail and the removal that
-// finishes one off must both use them, because the removal only reaches the
-// files the spawn's mapping created. They live here so the two cannot drift
-// — if the spawn's mapping changed, a mapped removal would stop reaching the
-// container store and issue #310's leftovers would return silently.
-var RangeMapFlags = []string{"--map-root-user", "--map-auto"}
+// RangeMapFlags returns the unshare(1) arguments that map a user's own id
+// and their whole subordinate id range into a new user namespace
+// (unshare(1)). They are a pairing: the spawn that builds a jail and the
+// removal that finishes one off must both use them, because the removal only
+// reaches the files the spawn's mapping created — if the mapping changed, a
+// mapped removal would stop reaching the container store and issue #310's
+// leftovers would return silently. This is their single home, and each call
+// gets its own slice so no caller can edit what the package's one
+// widened-ownership command executes.
+func RangeMapFlags() []string { return []string{"--map-root-user", "--map-auto"} }
 
 // jailRootSuffix is what makes a task directory's sibling a jail root: the
 // plan builds <taskDir> + jailRootSuffix.
@@ -200,6 +202,17 @@ func (p Plan) SpecPath() string {
 	return filepath.Join(p.JailRoot, "spec.json")
 }
 
+// Mode names the plan's mode for the journal. The README makes mode= a
+// contract — a consumer of a task's outputs treats a range-nesting task's
+// binaries as unaudited — so it is derived from the plan here rather than
+// spelled out at each log call site.
+func (p Plan) Mode() string {
+	if p.MapGuestRange {
+		return modeRangeNesting
+	}
+	return modeSingle
+}
+
 // Spec is what the jail child reads: everything it needs to assemble the
 // root filesystem and exec the command. (The Plan's copy lists are
 // consumed host-side by CreateSkeleton and are not needed by the child.)
@@ -277,21 +290,17 @@ func (j *Jail) Setup(taskDir, homeDir, piPath string, homeCopies []string, mapGu
 	if err := CreateSkeleton(plan); err != nil {
 		// Remove the partial skeleton so a failed setup leaves no debris
 		// behind; a removal that fails is journalled (issue #301).
-		j.cleanupPartial(plan.JailRoot, plan.MapGuestRange)
+		j.cleanupPartial(plan.JailRoot)
 		return err
 	}
 	if err := WriteSpec(plan); err != nil {
-		j.cleanupPartial(plan.JailRoot, plan.MapGuestRange)
+		j.cleanupPartial(plan.JailRoot)
 		return err
 	}
 	j.plan = plan
-	mode := modeSingle
-	if plan.MapGuestRange {
-		mode = modeRangeNesting
-	}
 	j.log.Printf("jail ready: root=%s cwd=%s mounts=%d copies=%d symlinks=%d mode=%s",
 		plan.JailRoot, plan.Cwd, len(plan.Mounts),
-		len(plan.CopyFiles)+len(plan.CopyTrees), len(plan.Symlinks), mode)
+		len(plan.CopyFiles)+len(plan.CopyTrees), len(plan.Symlinks), plan.Mode())
 	return nil
 }
 
@@ -322,14 +331,6 @@ func (j *Jail) Cleanup() error {
 	}
 	return err
 }
-
-// Cleanup removes a jail root when no plan is at hand: it cannot know
-// whether the jail was range-mapped, so it never takes the mapped branch and
-// a store it cannot reach is reported rather than retried through a mapping
-// it cannot name. Both cleanup paths that do hold a plan — (*Jail).Cleanup
-// and cleanupPartial — thread the mode instead; this is the plan-less form.
-// A missing root is not an error.
-func Cleanup(root string) error { _, err := cleanup(root, false); return err }
 
 // cleanup removes a jail root and reports whether the mapped removal ran.
 // rangeMapped is the plan's mode: only a range-mapped jail can hold files
@@ -367,11 +368,14 @@ var removeHostSide = fsutil.RemoveAllForce
 // deleting a multi-gigabyte container store takes minutes — but the removal
 // must end in an error rather than never: cleanup runs synchronously in the
 // task's finish path, and a removal that hangs there skips the escalation
-// issue #301 put in place.
+// issue #301 put in place. The deadline bounds the wait, not the work: an rm
+// stuck in an uninterruptible (D) state outlives the SIGKILL exec sends, and
+// no caller-side timeout reaches it either — such a leftover is reported by
+// whatever eventually unblocks, not here.
 const mappedRemovalTimeout = 15 * time.Minute
 
 // removeAllMapped deletes root from inside a user namespace that maps the
-// guest's whole id range (RangeMapFlags — the same pairing the spawn uses),
+// guest's whole id range (RangeMapFlags() — the same pairing the spawn uses),
 // where every id the store was chowned to is the caller's own. It is the
 // removal the issue #310 probes measured: RemoveAll on such a tree fails,
 // the mapped one succeeds. This is the one command in the package that runs
@@ -392,7 +396,7 @@ func removeAllMapped(root string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), mappedRemovalTimeout)
 	defer cancel()
 	argv := []string{unsharePath}
-	argv = append(argv, RangeMapFlags...)
+	argv = append(argv, RangeMapFlags()...)
 	argv = append(argv, "--", rmPath, "-rf", root)
 	out, err := mappedRemove(ctx, argv)
 	if err != nil {
@@ -423,12 +427,11 @@ var mappedRemove = func(ctx context.Context, argv []string) ([]byte, error) {
 // step's own error is the one worth returning, so a removal that fails here
 // is journalled instead: the next start's sweep force-removes the leftover
 // (issue #301), but the journal should still say it could not be removed at
-// the time. The mode is threaded as it is everywhere else a plan is at hand
-// — a skeleton that failed part-way has no store for the mapping to reach,
-// so the mapped branch costs an exec it gains nothing from, and Setup knows
-// which mode it was building.
-func (j *Jail) cleanupPartial(root string, rangeMapped bool) {
-	if _, err := cleanup(root, rangeMapped); err != nil {
+// the time. Removal here is host-side only: a step that failed part-way
+// never built the container store the id map exists to reach, so the mapped
+// branch would be an exec that gains nothing (issue #310).
+func (j *Jail) cleanupPartial(root string) {
+	if _, err := cleanup(root, false); err != nil {
 		j.log.Printf("failed to remove partial jail root %s: %v", root, err)
 	}
 }

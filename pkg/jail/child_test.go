@@ -91,7 +91,7 @@ umount /tmp 2>/dev/null && echo UMMOUNT_HOLE || echo UMMOUNT_CLOSED
 	if err := WriteSpec(plan); err != nil {
 		t.Fatalf("WriteSpec: %v", err)
 	}
-	t.Cleanup(func() { _ = Cleanup(plan.JailRoot) })
+	t.Cleanup(func() { _, _ = cleanup(plan.JailRoot, plan.MapGuestRange) })
 
 	// Re-exec the test binary as the jail child, under unshare exactly as
 	// the production spawn does (see BuildJailCommand in pkg/pi). The
@@ -228,7 +228,7 @@ func TestJail_RunChild_MountFailure(t *testing.T) {
 		if err := WriteSpec(plan); err != nil {
 			t.Fatalf("WriteSpec: %v", err)
 		}
-		t.Cleanup(func() { _ = Cleanup(plan.JailRoot) })
+		t.Cleanup(func() { _, _ = cleanup(plan.JailRoot, plan.MapGuestRange) })
 
 		s, err := runJailChild(t, plan, taskDir, "/task/bin/probe")
 		if err == nil {
@@ -261,7 +261,7 @@ func TestJail_RunChild_MountFailure(t *testing.T) {
 		if err := WriteSpec(plan); err != nil {
 			t.Fatalf("WriteSpec: %v", err)
 		}
-		t.Cleanup(func() { _ = Cleanup(plan.JailRoot) })
+		t.Cleanup(func() { _, _ = cleanup(plan.JailRoot, plan.MapGuestRange) })
 
 		s, err := runJailChild(t, plan, taskDir, "/task/bin/probe")
 		if err == nil {
@@ -302,7 +302,7 @@ func TestJail_RunChild_DevFailure(t *testing.T) {
 	if err := WriteSpec(plan); err != nil {
 		t.Fatalf("WriteSpec: %v", err)
 	}
-	t.Cleanup(func() { _ = Cleanup(plan.JailRoot) })
+	t.Cleanup(func() { _, _ = cleanup(plan.JailRoot, plan.MapGuestRange) })
 
 	s, err := runJailChild(t, plan, taskDir, "/task/bin/probe")
 	if err == nil {
@@ -362,7 +362,7 @@ func TestJail_RunChild_NestedDevNode(t *testing.T) {
 	if err := WriteSpec(plan); err != nil {
 		t.Fatalf("WriteSpec: %v", err)
 	}
-	t.Cleanup(func() { _ = Cleanup(plan.JailRoot) })
+	t.Cleanup(func() { _, _ = cleanup(plan.JailRoot, plan.MapGuestRange) })
 
 	s, err := runJailChild(t, plan, taskDir, "/task/bin/probe")
 	if err != nil {
@@ -539,7 +539,7 @@ exit 0
 			if err := WriteSpec(plan); err != nil {
 				t.Fatalf("WriteSpec: %v", err)
 			}
-			t.Cleanup(func() { _ = Cleanup(plan.JailRoot) })
+			t.Cleanup(func() { _, _ = cleanup(plan.JailRoot, plan.MapGuestRange) })
 
 			s, err := runJailChild(t, plan, taskDir, "/task/bin/probe-range", tc.flags...)
 			if err != nil {
