@@ -322,6 +322,26 @@ func TestCleanup_Missing(t *testing.T) {
 	}
 }
 
+// makeReadOnlySubtree creates a directory tree shaped like the Go module
+// cache (0555 dirs, 0444 files) under root and returns the tree root.
+func makeReadOnlySubtree(t *testing.T, root string) string {
+	t.Helper()
+	dir := filepath.Join(root, "go", "pkg", "mod", "example@v1.0.0")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("create %s: %v", dir, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "README"), []byte("x"), 0o444); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	if err := os.Chmod(filepath.Join(root, "go", "pkg", "mod"), 0o555); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	return dir
+}
+
 // TestCleanup_RemovesReadOnlyTree verifies the host-side removal of a jail
 // root holding read-only trees (issue #301): the home copies include the Go
 // module cache, whose directories are 0555, and a removal that could not
@@ -331,25 +351,53 @@ func TestCleanup_RemovesReadOnlyTree(t *testing.T) {
 		t.Skip("running as root; directory permissions are not enforced")
 	}
 	root := filepath.Join(t.TempDir(), "task-1.jail")
-	mod := filepath.Join(root, "home", "guestuser", "go", "pkg", "mod", "example@v1.0.0")
-	if err := os.MkdirAll(mod, 0o755); err != nil {
-		t.Fatalf("create module cache: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(mod, "README"), []byte("x"), 0o444); err != nil {
-		t.Fatalf("write file: %v", err)
-	}
-	if err := os.Chmod(filepath.Dir(mod), 0o555); err != nil {
-		t.Fatalf("chmod: %v", err)
-	}
-	if err := os.Chmod(mod, 0o555); err != nil {
-		t.Fatalf("chmod: %v", err)
-	}
+	makeReadOnlySubtree(t, filepath.Join(root, "home", "guestuser"))
 
 	if _, err := cleanup(root, false); err != nil {
 		t.Fatalf("cleanup: %v", err)
 	}
 	if _, err := os.Stat(root); !os.IsNotExist(err) {
 		t.Errorf("jail root should be gone, stat err=%v", err)
+	}
+}
+
+// TestSetup_JournalsMode pins that Setup's journal line carries mode=. The
+// README makes that field a contract for consumers of a task's outputs,
+// and TestPlanMode pins only the derivation — dropping the field from the
+// Printf would otherwise leave the suite green.
+func TestSetup_JournalsMode(t *testing.T) {
+	for _, tc := range []struct {
+		mapGuestRange bool
+		want          string
+	}{
+		{false, "mode=single"},
+		{true, "mode=range-nesting"},
+	} {
+		base := t.TempDir()
+		taskDir := filepath.Join(base, "tasks", "task-1")
+		if err := os.MkdirAll(taskDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		home := filepath.Join(base, "home")
+		if err := os.MkdirAll(filepath.Join(home, ".pi"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		pi := filepath.Join(base, "install", "node_modules", "pi-coding-agent", "bin", "pi")
+		if err := os.MkdirAll(filepath.Dir(pi), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(pi, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		var journal bytes.Buffer
+		j := NewJail(log.New(&journal, "", 0))
+		if err := j.Setup(taskDir, home, pi, []string{".pi"}, tc.mapGuestRange); err != nil {
+			t.Fatalf("Setup: %v", err)
+		}
+		if !strings.Contains(journal.String(), tc.want) {
+			t.Errorf("mapGuestRange=%v: journal should carry %s, got %q", tc.mapGuestRange, tc.want, journal.String())
+		}
 	}
 }
 
