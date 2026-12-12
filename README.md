@@ -759,8 +759,11 @@ loses that, not only the tasks that run containers: the mode is a property
 of the machine (issue #306), and the mount namespace comes with it. The
 journal's `jail ready` line therefore carries `mode=range-nesting`, so a
 consumer of a task's outputs can treat the binaries it used as unaudited.
-Guests that do not advertise `podman` are unaffected: they get no mount
-namespace and exactly the jail they had before.
+Guests that do not advertise `podman` are unaffected — no mount
+namespace and exactly the jail they had before — unless a task tagged
+`podman` is assigned to one explicitly, which is the other half of the
+mode decision (issue #306): such a task gets range mode, and everything
+above, wherever it runs.
 
 Range-mapped jails need three host-side prerequisites, none of which the
 plain jail path requires (all are provisioned by config management):
