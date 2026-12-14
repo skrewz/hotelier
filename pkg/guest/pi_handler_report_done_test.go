@@ -28,7 +28,7 @@ func TestExecuteTask_SettledWithReportDone_FlagsResult(t *testing.T) {
 }
 
 func TestExecuteTask_SettledWithoutReportDone_LeavesResultUnflagged(t *testing.T) {
-	result, _ := runFakePiScript(t, "report-done-missing", []string{
+	result, entries := runFakePiScript(t, "report-done-missing", []string{
 		emitLine(`{"type": "agent_start"}`),
 		emitLine(fmt.Sprintf(toolStart, "call-1")),
 		emitLine(fmt.Sprintf(toolEnd, "call-1")),
@@ -40,6 +40,16 @@ func TestExecuteTask_SettledWithoutReportDone_LeavesResultUnflagged(t *testing.T
 	}
 	if result.ReportDone {
 		t.Error("expected ReportDone to be unset when the agent never called report_done")
+	}
+	want := "Settled without report_done; recording INCOMPLETE"
+	found := false
+	for _, e := range entries {
+		if e.Line == want && e.Level == "warning" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("expected the task trace to say why the run is INCOMPLETE (%q)", want)
 	}
 }
 

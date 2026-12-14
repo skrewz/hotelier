@@ -756,6 +756,11 @@ func (h *PIHandler) ExecuteTask(ctx context.Context, task TaskAssignment, sendLo
 			}
 
 			// Normal completion — still attach diagnostics for reference
+			if !reportDoneSeen {
+				if err := sendLog(LogEntry{TaskID: task.TaskID, Line: "Settled without report_done; recording INCOMPLETE", Level: "warning"}); err != nil {
+					h.log.Printf("[PI] failed to send log: %v", err)
+				}
+			}
 			return &TaskResult{
 				TaskID:      task.TaskID,
 				Success:     true,
