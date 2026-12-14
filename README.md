@@ -443,14 +443,14 @@ error dump.
 
 | Metric | Type | Labels | Meaning |
 |--------|------|--------|---------|
-| `hotelier_tasks` | gauge | `status` = `PENDING`, `ASSIGNED`, `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED` | Tasks the queue is holding, by status |
+| `hotelier_tasks` | gauge | `status` = `PENDING`, `ASSIGNED`, `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED`, `INCOMPLETE` | Tasks the queue is holding, by status |
 | `hotelier_guests` | gauge | `state` = `DISCONNECTED`, `REGISTERED`, `IDLE`, `RUNNING` | Guests connected to this server, by state |
 | `hotelier_tasks_in_flight` | gauge | — | Tasks in flight: `ASSIGNED` or `RUNNING` |
 | `hotelier_concurrency_cap` | gauge | — | Maximum number of tasks allowed in flight; `+Inf` when no cap is in force |
 | `hotelier_tasks_held_by_cap` | gauge | — | `PENDING` tasks whose last assignment attempt was refused, i.e. carrying a hold reason (the count lags a rising cap until the next poll considers each task) |
 | `hotelier_tasks_submitted_total` | counter | — | Tasks accepted into the queue |
 | `hotelier_tasks_deduplicated_total` | counter | — | Submissions squelched against an already-pending task with the same dedup key |
-| `hotelier_tasks_finished_total` | counter | `outcome` = `completed`, `failed`, `cancelled` | Tasks that reached a terminal state, by outcome |
+| `hotelier_tasks_finished_total` | counter | `outcome` = `completed`, `failed`, `cancelled`, `incomplete` | Tasks that reached a terminal state, by outcome |
 | `hotelier_tasks_requeued_total` | counter | — | Tasks re-entering the pending queue after `RequeueTask` or a guest declining |
 | `hotelier_task_queue_wait_seconds` | histogram | — | Seconds a task spent in the pending queue before an assignment; for a requeued task the window opens at the requeue, so its earlier run is never counted as waiting |
 | `hotelier_task_duration_seconds` | histogram | — | Seconds between a task's assignment and its terminal transition (a task cancelled before assignment counts in `finished_total` but contributes no duration) |

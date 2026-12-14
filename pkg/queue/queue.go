@@ -19,6 +19,12 @@ const (
 	TaskStatusCompleted
 	TaskStatusFailed
 	TaskStatusCancelled
+	// TaskStatusIncomplete marks a task whose pi subprocess settled
+	// cleanly but never called report_done: the run ended without the
+	// agent declaring itself finished, which is what a truncated
+	// provider stream looks like from the orchestrator layer.
+	// See issue #312.
+	TaskStatusIncomplete
 )
 
 func (s TaskStatus) String() string {
@@ -35,6 +41,8 @@ func (s TaskStatus) String() string {
 		return "FAILED"
 	case TaskStatusCancelled:
 		return "CANCELLED"
+	case TaskStatusIncomplete:
+		return "INCOMPLETE"
 	default:
 		return "UNKNOWN"
 	}
@@ -66,6 +74,8 @@ func (s *TaskStatus) UnmarshalJSON(data []byte) error {
 		*s = TaskStatusFailed
 	case "CANCELLED":
 		*s = TaskStatusCancelled
+	case "INCOMPLETE":
+		*s = TaskStatusIncomplete
 	default:
 		*s = 0 // unknown status, store as zero value
 	}

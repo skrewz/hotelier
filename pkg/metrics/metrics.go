@@ -48,6 +48,7 @@ var (
 		queue.TaskStatusCompleted,
 		queue.TaskStatusFailed,
 		queue.TaskStatusCancelled,
+		queue.TaskStatusIncomplete,
 	}
 	guestStates = []registry.GuestState{
 		registry.GuestStateDisconnected,
@@ -177,11 +178,11 @@ type observers struct {
 	duration     prometheus.Histogram
 }
 
-// outcomeFinished is the complete outcome label set, exactly the three
+// outcomeFinished is the complete outcome label set, exactly the four
 // terminal transitions that exist. Like the gauge label sets it is a fixed
-// enumeration, and the vector is pre-initialised to all three so a scrape
+// enumeration, and the vector is pre-initialised to all four so a scrape
 // carries the whole set whatever has finished yet.
-var outcomeFinished = []string{"completed", "failed", "cancelled"}
+var outcomeFinished = []string{"completed", "failed", "cancelled", "incomplete"}
 
 func newObservers() *observers {
 	finished := prometheus.NewCounterVec(
@@ -242,7 +243,7 @@ func (ob *observers) Observe(event string, seconds float64) {
 		if !math.IsNaN(seconds) {
 			ob.queueWait.Observe(seconds)
 		}
-	case orchestrator.EventCompleted, orchestrator.EventFailed, orchestrator.EventCancelled:
+	case orchestrator.EventCompleted, orchestrator.EventFailed, orchestrator.EventCancelled, orchestrator.EventIncomplete:
 		ob.finished.WithLabelValues(event).Inc()
 		// A task cancelled straight from PENDING finished without ever
 		// being in a guest's hands: it counts, but has no duration.

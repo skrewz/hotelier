@@ -67,6 +67,9 @@ type PiClient struct {
 	// jailSpecPath, when set, is the spec file of the namespace jail the
 	// pi subprocess is spawned into (issue #51).
 	jailSpecPath string
+	// extensionPath, when set, is loaded via --extension so the session
+	// registers the report_done tool (issue #312).
+	extensionPath string
 	// spawnOutput is invoked for each line of combined stderr/stdout output
 	// during the initial spawn phase (first 10 lines total).
 	spawnOutput *func(line string)
@@ -132,6 +135,11 @@ type PiClientConfig struct {
 	// that exists inside the jail (the jail mirrors host absolute paths
 	// for everything except the task dir, which is at /task).
 	JailSpecPath string
+	// ExtensionPath, when set, is a pi extension file loaded into the
+	// session via --extension. The guest uses it to register the
+	// report_done tool in every session (issue #312). In jail mode it
+	// must be the path as seen inside the jail.
+	ExtensionPath string
 }
 
 // NewClient creates a new pi RPC client.
@@ -150,6 +158,7 @@ func NewClient(cfg PiClientConfig) *PiClient {
 		debug:         cfg.Debug,
 		env:           cfg.Env,
 		jailSpecPath:  cfg.JailSpecPath,
+		extensionPath: cfg.ExtensionPath,
 		eventCh:       make(chan Event, 256),
 		doneCh:        make(chan struct{}),
 		processExited: make(chan struct{}),
@@ -160,8 +169,9 @@ func NewClient(cfg PiClientConfig) *PiClient {
 	return c
 }
 
-// Start launches the pi RPC subprocess.
-func (c *PiClient) Start(ctx context.Context) error {
+// buildArgs assembles the pi command-line arguments for the configured
+// client.
+func (c *PiClient) buildArgs() []string {
 	args := []string{"--mode", "rpc", "--no-session"}
 	if c.provider != "" {
 		args = append(args, "--provider", c.provider)
@@ -175,6 +185,15 @@ func (c *PiClient) Start(ctx context.Context) error {
 	if c.guestDir != "" {
 		args = append(args, "--session-dir", c.guestDir)
 	}
+	if c.extensionPath != "" {
+		args = append(args, "--extension", c.extensionPath)
+	}
+	return args
+}
+
+// Start launches the pi RPC subprocess.
+func (c *PiClient) Start(ctx context.Context) error {
+	args := c.buildArgs()
 
 	// Use the pinned executable path when set; otherwise fall back to
 	// resolving "pi" via PATH. See issue #33.

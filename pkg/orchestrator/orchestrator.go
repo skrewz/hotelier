@@ -31,12 +31,15 @@ const (
 	// time from the moment the task last entered the pending queue to that
 	// assignment.
 	EventQueueWait = "queue_wait"
-	// EventCompleted, EventFailed and EventCancelled fire on the terminal
-	// transitions; seconds carries the time from assignment to the
-	// transition, or noDuration when the task never left PENDING.
-	EventCompleted = "completed"
-	EventFailed    = "failed"
-	EventCancelled = "cancelled"
+	// EventCompleted, EventFailed, EventCancelled and EventIncomplete fire
+	// on the terminal transitions; seconds carries the time from assignment
+	// to the transition, or noDuration when the task never left PENDING.
+	// EventIncomplete marks a run that settled without calling report_done
+	// (issue #312).
+	EventCompleted  = "completed"
+	EventFailed     = "failed"
+	EventCancelled  = "cancelled"
+	EventIncomplete = "incomplete"
 )
 
 // TaskEvents lists every lifecycle event the orchestrator can emit. It exists
@@ -52,6 +55,7 @@ func TaskEvents() []string {
 		EventCompleted,
 		EventFailed,
 		EventCancelled,
+		EventIncomplete,
 	}
 }
 
@@ -428,7 +432,7 @@ func (o *Orchestrator) CompleteTask(taskID, guestID, result string) error {
 	}
 
 	// Idempotent: already terminal
-	if task.Status == queue.TaskStatusCompleted || task.Status == queue.TaskStatusFailed || task.Status == queue.TaskStatusCancelled {
+	if o.isTerminalStatus(task.Status) {
 		return nil
 	}
 
@@ -444,6 +448,46 @@ func (o *Orchestrator) CompleteTask(taskID, guestID, result string) error {
 
 	o.observe(EventCompleted, runSeconds(task))
 	o.logf("task %s completed by guest %s (atomic: →COMPLETED, RUNNING→IDLE)", taskID, guestID)
+	return nil
+}
+
+// IncompleteTask atomically marks a task INCOMPLETE and clears the guest.
+//
+// Task: RUNNING|ASSIGNED → INCOMPLETE
+// Guest: RUNNING → IDLE (TaskID cleared)
+//
+// It is the terminal state for a run that settled cleanly but never called
+// report_done: the agent believed it finished but never declared itself
+// done, which is what a provider stream truncated at a valid stop looks
+// like from the orchestrator layer. See issue #312.
+//
+// Idempotent: if task is already terminal, returns nil.
+func (o *Orchestrator) IncompleteTask(taskID, guestID, result string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	task, ok := o.queue.Get(taskID)
+	if !ok {
+		return fmt.Errorf("task %s not found", taskID)
+	}
+
+	// Idempotent: already terminal
+	if o.isTerminalStatus(task.Status) {
+		return nil
+	}
+
+	if task.Status != queue.TaskStatusRunning && task.Status != queue.TaskStatusAssigned {
+		return fmt.Errorf("task %s is not running or assigned (status: %s)", taskID, task.Status)
+	}
+
+	task.Status = queue.TaskStatusIncomplete
+	task.Result = result
+
+	o.releaseGuestInternal(guestID)
+	o.forgetTask(taskID)
+
+	o.observe(EventIncomplete, runSeconds(task))
+	o.logf("task %s settled without report_done by guest %s (atomic: →INCOMPLETE, RUNNING→IDLE)", taskID, guestID)
 	return nil
 }
 
@@ -463,7 +507,7 @@ func (o *Orchestrator) FailTask(taskID, guestID, errMsg string) error {
 	}
 
 	// Idempotent: already terminal
-	if task.Status == queue.TaskStatusCompleted || task.Status == queue.TaskStatusFailed || task.Status == queue.TaskStatusCancelled {
+	if o.isTerminalStatus(task.Status) {
 		return nil
 	}
 
@@ -498,7 +542,7 @@ func (o *Orchestrator) CancelTask(taskID, guestID string) error {
 	}
 
 	// Idempotent: already terminal
-	if task.Status == queue.TaskStatusCompleted || task.Status == queue.TaskStatusFailed || task.Status == queue.TaskStatusCancelled {
+	if o.isTerminalStatus(task.Status) {
 		return nil
 	}
 
@@ -582,7 +626,7 @@ func (o *Orchestrator) RequeueTask(taskID string) error {
 		// Already pending — nothing to do
 		return nil
 	}
-	if task.Status == queue.TaskStatusCompleted || task.Status == queue.TaskStatusFailed || task.Status == queue.TaskStatusCancelled {
+	if o.isTerminalStatus(task.Status) {
 		return fmt.Errorf("task %s is terminal (status: %s), cannot re-queue", taskID, task.Status)
 	}
 
@@ -994,7 +1038,7 @@ func (o *Orchestrator) ReconcileGuest(guestID string) ReconcileState {
 		o.logf("guest %s reconciled: task %s re-queued, set IDLE", guestID, task.ID)
 		return ReconcileState{Status: queue.TaskStatusPending}
 
-	case queue.TaskStatusCompleted, queue.TaskStatusFailed, queue.TaskStatusCancelled:
+	case queue.TaskStatusCompleted, queue.TaskStatusFailed, queue.TaskStatusCancelled, queue.TaskStatusIncomplete:
 		// Task is terminal — guest's work is done.
 		o.releaseGuestInternal(guestID)
 		o.logf("guest %s reconciled: task %s terminal (%s), set IDLE", guestID, task.ID, task.Status)
@@ -1188,8 +1232,8 @@ func (o *Orchestrator) CheckSilentGuests(timeout time.Duration) []SilentGuest {
 			continue
 		}
 
-		// Skip terminal tasks (already completed/failed/cancelled)
-		if task.Status == queue.TaskStatusCompleted || task.Status == queue.TaskStatusFailed || task.Status == queue.TaskStatusCancelled {
+		// Skip terminal tasks (already completed/failed/cancelled/incomplete)
+		if o.isTerminalStatus(task.Status) {
 			o.releaseGuestInternal(guest.ID)
 			continue
 		}
@@ -1273,11 +1317,12 @@ func (o *Orchestrator) RemoveStaleGuests(timeout time.Duration) []StaleGuest {
 // --- Internal helpers (caller must hold o.mu) ---
 
 // isTerminalStatus returns true if the task status is terminal
-// (COMPLETED, FAILED, or CANCELLED).
+// (COMPLETED, FAILED, CANCELLED, or INCOMPLETE).
 func (o *Orchestrator) isTerminalStatus(status queue.TaskStatus) bool {
 	return status == queue.TaskStatusCompleted ||
 		status == queue.TaskStatusFailed ||
-		status == queue.TaskStatusCancelled
+		status == queue.TaskStatusCancelled ||
+		status == queue.TaskStatusIncomplete
 }
 
 func (o *Orchestrator) requeueTaskInternal(taskID string) {

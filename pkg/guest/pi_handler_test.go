@@ -1359,7 +1359,7 @@ func TestPIHandler_ResetClientWithEnv_RetriesOnFailure(t *testing.T) {
 	// because pi can't start in that directory. With retries, this should take
 	// at least 1s + 2s = 3s of backoff, but the context will cancel it sooner.
 	start := time.Now()
-	err = h.resetClientWithEnv(ctx, "/nonexistent/path/that/does/not/exist", "test-task", "", func(LogEntry) error {
+	err = h.resetClientWithEnv(ctx, "/nonexistent/path/that/does/not/exist", "test-task", "", "", func(LogEntry) error {
 		return nil
 	}, nil)
 	elapsed := time.Since(start)
@@ -1417,7 +1417,7 @@ func TestPIHandler_ResetClientWithEnv_SendsRetryLogs(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
 	defer cancel()
 
-	_ = h.resetClientWithEnv(ctx, "/nonexistent/path", "test-task", "", func(entry LogEntry) error {
+	_ = h.resetClientWithEnv(ctx, "/nonexistent/path", "test-task", "", "", func(entry LogEntry) error {
 		logsMu.Lock()
 		defer logsMu.Unlock()
 		sentLogs = append(sentLogs, entry)

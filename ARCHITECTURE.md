@@ -124,7 +124,7 @@ A task pushed to a guest contains at minimum:
 | `repos`     | `string[]` | List of repository URLs/paths the guest should work with. |
 | `prompt`    | `string` | Natural-language instructions for the guest.      |
 | `tags`      | `string[]` | Required tag(s) the assigned guest must have.     |
-| `status`    | `string` | `pending` → `assigned` → `running` → `completed` / `failed` |
+| `status`    | `string` | `pending` → `assigned` → `running` → `completed` / `failed` / `incomplete` |
 | `created_at`| `timestamp` | When the task was created.                      |
 | `assigned_to`| `string` | ID of the guest assigned (after assignment).      |
 
@@ -307,8 +307,17 @@ issue #251.
 
 ```
 PENDING → ASSIGNED → RUNNING → COMPLETED
-                         └── FAILED
+                         ├── FAILED
+                         └── INCOMPLETE
 ```
+
+A run settles in `COMPLETED` only when the agent declared itself finished
+through the `report_done` extension tool the guest registers in every
+session (via `pi --extension`). A subprocess that exits non-zero or
+without settling is `FAILED`; one that settles cleanly without ever
+calling `report_done` is `INCOMPLETE` — the signature of a provider
+stream truncated at a valid stop, where the agent believed it finished
+but never said so (issue #312).
 
 ### Claim Revocation
 
