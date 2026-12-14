@@ -686,6 +686,8 @@ Guests run **natively on machines** — they are not containerized. Each guest m
 4. `pi` CLI installed (`go install github.com/mariozechner/pi-coding-agent@latest`)
 5. `git` installed (for cloning repos)
 
+Host and guests must upgrade together: `guest.result` carries a `report_done` declaration the host reads, and a guest one release behind reports none, so every task it runs lands terminal `INCOMPLETE` until its binary catches up (issue #312).
+
 ```bash
 # On the guest machine
 make build
