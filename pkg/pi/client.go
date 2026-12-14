@@ -169,9 +169,8 @@ func NewClient(cfg PiClientConfig) *PiClient {
 	return c
 }
 
-// buildArgs assembles the pi command-line arguments for the configured
-// client.
-func (c *PiClient) buildArgs() []string {
+// Start launches the pi RPC subprocess.
+func (c *PiClient) Start(ctx context.Context) error {
 	args := []string{"--mode", "rpc", "--no-session"}
 	if c.provider != "" {
 		args = append(args, "--provider", c.provider)
@@ -188,12 +187,6 @@ func (c *PiClient) buildArgs() []string {
 	if c.extensionPath != "" {
 		args = append(args, "--extension", c.extensionPath)
 	}
-	return args
-}
-
-// Start launches the pi RPC subprocess.
-func (c *PiClient) Start(ctx context.Context) error {
-	args := c.buildArgs()
 
 	// Use the pinned executable path when set; otherwise fall back to
 	// resolving "pi" via PATH. See issue #33.
