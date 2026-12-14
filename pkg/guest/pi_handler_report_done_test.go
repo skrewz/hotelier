@@ -43,6 +43,25 @@ func TestExecuteTask_SettledWithoutReportDone_LeavesResultUnflagged(t *testing.T
 	}
 }
 
+// tool_execution_start also fires for a call pi rejects before execute()
+// (argument validation), so counting the start event would record a
+// rejected declaration as COMPLETED.
+func TestExecuteTask_ReportDoneRejected_LeavesResultUnflagged(t *testing.T) {
+	result, _ := runFakePiScript(t, "report-done-rejected", []string{
+		emitLine(`{"type": "agent_start"}`),
+		emitLine(`{"type": "tool_execution_start", "toolCallId": "call-done", "toolName": "report_done", "args": {"tool_calls": "many"}}`),
+		emitLine(`{"type": "tool_execution_end", "toolCallId": "call-done", "toolName": "report_done", "result": "Validation failed for tool 'report_done'", "isError": True}`),
+		emitLine(`{"type": "agent_settled"}`),
+	}, nil)
+
+	if !result.Success {
+		t.Fatalf("expected success, got error: %v", result.Error)
+	}
+	if result.ReportDone {
+		t.Error("expected a rejected report_done call to leave ReportDone unset")
+	}
+}
+
 // The extension is written on the host, outside the jail, into a directory
 // a task checkout can alias by renaming a top-level entry over it (see
 // cloneRepo). Neither component may be followed, or a repository gains a

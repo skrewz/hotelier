@@ -502,8 +502,8 @@ func (h *PIHandler) ExecuteTask(ctx context.Context, task TaskAssignment, sendLo
 	// fires → main loop receives on done → reads settledReceived.
 	// The channel close provides the happens-before guarantee.
 	var settledReceived bool
-	// reportDoneSeen records whether the agent called report_done during
-	// this run (issue #312). Same ordering as settledReceived.
+	// reportDoneSeen records whether a report_done call ran during this
+	// run (issue #312). Same ordering as settledReceived.
 	var reportDoneSeen bool
 
 	go func() {
@@ -560,9 +560,6 @@ func (h *PIHandler) ExecuteTask(ctx context.Context, task TaskAssignment, sendLo
 
 				switch event.Type {
 				case "tool_execution_start":
-					if toolName == ReportDoneTool {
-						reportDoneSeen = true
-					}
 					markInFlight(toolID, fmt.Sprintf("%s id: %s", toolName, toolID))
 					args := pi.ToolArgs(event)
 					entry := LogEntry{
@@ -603,6 +600,12 @@ func (h *PIHandler) ExecuteTask(ctx context.Context, task TaskAssignment, sendLo
 					settleInFlight(toolID)
 					result := pi.ToolResult(event)
 					isErr := event.IsError
+					// A call pi rejects before execute() still emits
+					// tool_execution_start, so the declaration counts only
+					// when the tool actually ran (issue #312).
+					if toolName == ReportDoneTool && !isErr {
+						reportDoneSeen = true
+					}
 					var line string
 					if isErr {
 						line = fmt.Sprintf("[TOOL_END] %s (id: %s) [ERROR]", toolName, toolID)
