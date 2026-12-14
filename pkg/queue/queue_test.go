@@ -580,6 +580,7 @@ func TestTaskStatusMarshalJSON(t *testing.T) {
 		{"Completed", TaskStatusCompleted, `"COMPLETED"`},
 		{"Failed", TaskStatusFailed, `"FAILED"`},
 		{"Cancelled", TaskStatusCancelled, `"CANCELLED"`},
+		{"Incomplete", TaskStatusIncomplete, `"INCOMPLETE"`},
 		{"Unknown (99)", TaskStatus(99), `"UNKNOWN"`},
 	}
 
@@ -608,6 +609,7 @@ func TestTaskStatusUnmarshalJSON(t *testing.T) {
 		{"COMPLETED", `"COMPLETED"`, TaskStatusCompleted},
 		{"FAILED", `"FAILED"`, TaskStatusFailed},
 		{"CANCELLED", `"CANCELLED"`, TaskStatusCancelled},
+		{"INCOMPLETE", `"INCOMPLETE"`, TaskStatusIncomplete},
 		{"Unknown string", `"UNKNOWN"`, TaskStatus(0)},
 	}
 
@@ -632,6 +634,7 @@ func TestTaskStatusRoundTrip(t *testing.T) {
 		TaskStatusCompleted,
 		TaskStatusFailed,
 		TaskStatusCancelled,
+		TaskStatusIncomplete,
 	}
 
 	for _, original := range statuses {
@@ -682,6 +685,7 @@ func TestTaskStatusString(t *testing.T) {
 		{TaskStatusCompleted, "COMPLETED"},
 		{TaskStatusFailed, "FAILED"},
 		{TaskStatusCancelled, "CANCELLED"},
+		{TaskStatusIncomplete, "INCOMPLETE"},
 		{TaskStatus(99), "UNKNOWN"},
 	}
 

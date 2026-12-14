@@ -316,9 +316,10 @@ func TestGuestResult_OwnerCompletionAcceptedWithoutRevoke(t *testing.T) {
 	}
 
 	params, _ := json.Marshal(map[string]interface{}{
-		"task_id": "task-x",
-		"success": true,
-		"output":  "done",
+		"task_id":     "task-x",
+		"success":     true,
+		"output":      "done",
+		"report_done": true,
 	})
 	ctx := rpc.ContextWithConnection(context.Background(), "conn-guest-a")
 	if _, rpcErr := srv.handleGuestResult(ctx, params); rpcErr != nil {
@@ -362,7 +363,7 @@ func TestGuestResult_NonOwnerReportOnTerminalTaskRejectedAndRevoked(t *testing.T
 // connection the report arrived on is the reporter's identity.
 func reportResult(t *testing.T, srv *Server, connID string, taskID string, success bool) *rpc.RPCError {
 	t.Helper()
-	params, _ := json.Marshal(map[string]interface{}{"task_id": taskID, "success": success})
+	params, _ := json.Marshal(map[string]interface{}{"task_id": taskID, "success": success, "report_done": success})
 	_, rpcErr := srv.handleGuestResult(rpc.ContextWithConnection(context.Background(), connID), params)
 	return rpcErr
 }

@@ -952,9 +952,10 @@ func TestFullLifecycle_GuestResult(t *testing.T) {
 	go hub.Run()
 	hub.RegisterGuestConnection("guest-1", "conn-guest-1")
 	params, _ := json.Marshal(map[string]interface{}{
-		"task_id": createdTask.ID,
-		"success": true,
-		"output":  "Build successful",
+		"task_id":     createdTask.ID,
+		"success":     true,
+		"output":      "Build successful",
+		"report_done": true,
 	})
 	_, err := hub.Dispatch(rpc.ContextWithConnection(context.Background(), "conn-guest-1"), "guest.result", params)
 	if err != nil {

@@ -71,6 +71,9 @@ type TaskResult struct {
 	Success bool   `json:"success"`
 	Output  string `json:"output,omitempty"`
 	Error   string `json:"error,omitempty"`
+	// ReportDone records whether the agent called report_done during a
+	// successful run (issue #312).
+	ReportDone bool `json:"report_done"`
 	// Diagnostics contains exit-time diagnostic information.
 	// Populated for all task completions to aid troubleshooting.
 	Diagnostics *ExitDiagnostics `json:"diagnostics,omitempty"`

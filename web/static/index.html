@@ -44,6 +44,7 @@
         .task-item.active { background: #334155; border-left-color: #38bdf8; box-shadow: inset 0 0 0 1px #38bdf8; }
         .task-item.completed { border-left-color: #22c55e; }
         .task-item.failed { border-left-color: #ef4444; }
+        .task-item.incomplete { border-left-color: #f97316; }
         .task-item.cancelled { border-left-color: #94a3b8; }
         .task-btn-row { position: absolute; top: 0.5rem; right: 0.5rem; display: flex; gap: 0.25rem; align-items: center; }
         .task-id { font-weight: 600; font-size: 0.875rem; }
@@ -324,6 +325,7 @@
         .badge-running { background: #422006; color: #f59e0b; }
         .badge-completed { background: #052e16; color: #22c55e; }
         .badge-failed { background: #450a0a; color: #ef4444; }
+        .badge-incomplete { background: #431407; color: #f97316; }
         .badge-cancelled { background: #1c1917; color: #78716c; }
         /* Priority chip (issue #295): the current priority emoji sits
            between the ⬆️/⬇️ bump arrows, all inside one chip. A direction
@@ -347,6 +349,7 @@
         .task-summary-count.completed { color: #22c55e; }
         .task-summary-count.running { color: #f59e0b; }
         .task-summary-count.failed { color: #ef4444; }
+        .task-summary-count.incomplete { color: #f97316; }
         .task-summary-count.pending { color: #94a3b8; }
         .task-summary-count.assigned { color: #38bdf8; }
         .task-summary-count.cancelled { color: #78716c; }
@@ -363,6 +366,7 @@
         .task-filter-btn.active[data-status="RUNNING"] { background: #422006; color: #f59e0b; }
         .task-filter-btn.active[data-status="COMPLETED"] { background: #052e16; color: #22c55e; }
         .task-filter-btn.active[data-status="FAILED"] { background: #450a0a; color: #ef4444; }
+        .task-filter-btn.active[data-status="INCOMPLETE"] { background: #431407; color: #f97316; }
         .task-filter-btn.active[data-status="CANCELLED"] { background: #1c1917; color: #78716c; }
         .task-filter-btn.inactive { opacity: 0.4; }
 
@@ -615,17 +619,27 @@
         // the task views can say which machine a task is running on (issue #238).
         const guestHosts = {};
 
+        // Task statuses with no transition out of them. Kept in one set so
+        // a fifth terminal status is one edit here rather than one per
+        // control; queue.TaskStatus.IsTerminal is the Go-side twin.
+        const TERMINAL_STATUSES = new Set(['COMPLETED', 'FAILED', 'CANCELLED', 'INCOMPLETE']);
+
         // Task status filter state.  Keys are status strings (e.g. "COMPLETED").
         // true = shown, false = hidden.  Defaults: PENDING, COMPLETED and
         // CANCELLED hidden, all others shown. Cancelled tasks joined the
-        // hidden set for issue #289 — a settled terminal task has no live
-        // signal to report. The toggles below the bar reveal them on demand.
+        // hidden set for issue #289 — a settled terminal task that ended as
+        // intended has no live signal to report. INCOMPLETE stays shown for
+        // the opposite reason: like FAILED, it is a task that reached a
+        // terminal state without the work being done, so it is exactly what
+        // an operator needs to notice. The toggles below the bar reveal the
+        // hidden ones on demand.
         let taskFilter = {
             PENDING:   false,
             ASSIGNED:  true,
             RUNNING:   true,
             COMPLETED: false,
             FAILED:    true,
+            INCOMPLETE: true,
             CANCELLED: false,
         };
 
@@ -1043,7 +1057,7 @@
             const summary = document.getElementById('task-summary');
             if (!summary) return;
 
-            const counts = { PENDING: 0, ASSIGNED: 0, RUNNING: 0, COMPLETED: 0, FAILED: 0, CANCELLED: 0 };
+            const counts = { PENDING: 0, ASSIGNED: 0, RUNNING: 0, COMPLETED: 0, FAILED: 0, CANCELLED: 0, INCOMPLETE: 0 };
             tasks.forEach(t => { if (counts[t.status] !== undefined) counts[t.status]++; });
             const total = tasks.length;
 
@@ -1052,6 +1066,7 @@
                 { count: counts.COMPLETED, cls: 'completed', label: 'completed' },
                 { count: counts.RUNNING, cls: 'running', label: 'running' },
                 { count: counts.FAILED, cls: 'failed', label: 'failed' },
+                { count: counts.INCOMPLETE, cls: 'incomplete', label: 'incomplete' },
                 { count: counts.PENDING, cls: 'pending', label: 'pending' },
                 { count: counts.ASSIGNED, cls: 'assigned', label: 'assigned' },
                 { count: counts.CANCELLED, cls: 'cancelled', label: 'cancelled' },
@@ -1069,7 +1084,7 @@
             const row = document.getElementById('task-filter-row');
             if (!row) return;
 
-            const statuses = ['PENDING', 'ASSIGNED', 'RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED'];
+            const statuses = ['PENDING', 'ASSIGNED', 'RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED', 'INCOMPLETE'];
             row.innerHTML = '<span class="task-filter-label">Filter:</span>' +
                 statuses.map(s => {
                     const active = taskFilter[s];
@@ -1280,7 +1295,7 @@
                     const errorText = t.error.length > 120 ? t.error.substring(0, 120) + '...' : t.error;
                     errorHtml = `<div class="task-prompt" style="color:#fca5a5;">⚠ ${escapeHtml(errorText)}</div>`;
                 }
-                const isCancellable = t.status !== 'COMPLETED' && t.status !== 'FAILED' && t.status !== 'CANCELLED';
+                const isCancellable = !TERMINAL_STATUSES.has(t.status);
                 const cancelBtn = isCancellable ? `<button class="btn btn-sm btn-danger" data-task-id="${escapeAttr(t.id)}" onclick="event.stopPropagation(); cancelTask(this.dataset.taskId)">✖</button>` : '';
                 const isRerunnable = t.status === 'FAILED' || t.status === 'CANCELLED';
                 const rerunBtn = isRerunnable ? `<button class="btn btn-sm btn-ghost" data-task-id="${escapeAttr(t.id)}" onclick="event.stopPropagation(); rerunTask(this.dataset.taskId)">🔄</button>` : '';
@@ -2487,7 +2502,7 @@
                         <button class="btn btn-sm btn-ghost task-detail-fullscreen-btn" onclick="toggleLogsFullscreen()" aria-pressed="false" title="View these logs in full screen">&#x26F6; Full screen</button>
                         <button class="btn btn-sm btn-ghost download-task-btn" data-task-id="${escapeAttr(task.id)}" onclick="downloadTaskLog(this.dataset.taskId)" title="Download the whole trace as JSONL">⬇ Download</button>
                         <button class="btn btn-sm btn-ghost" data-task-id="${escapeAttr(task.id)}" onclick="rerunTask(this.dataset.taskId)">🔄 Re-run</button>
-                        ${task.status !== 'COMPLETED' && task.status !== 'FAILED' && task.status !== 'CANCELLED' ? `<button class="btn btn-sm btn-danger" data-task-id="${escapeAttr(task.id)}" onclick="cancelTask(this.dataset.taskId)">✖ Cancel</button>` : ''}
+                        ${!TERMINAL_STATUSES.has(task.status) ? `<button class="btn btn-sm btn-danger" data-task-id="${escapeAttr(task.id)}" onclick="cancelTask(this.dataset.taskId)">✖ Cancel</button>` : ''}
                         <button class="btn btn-sm btn-ghost" onclick="closeTaskDetail()">Close</button>
                     </div>
                 </div>

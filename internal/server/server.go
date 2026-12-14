@@ -501,8 +501,7 @@ func (s *Server) claimContradiction(guestID, taskID string) string {
 	if task.AssignedTo == guestID {
 		return ""
 	}
-	switch task.Status {
-	case queue.TaskStatusCompleted, queue.TaskStatusFailed, queue.TaskStatusCancelled:
+	if task.Status.IsTerminal() {
 		return "the task is already " + task.Status.String()
 	}
 	if task.AssignedTo == "" {
@@ -1554,6 +1553,9 @@ func (s *Server) handleGuestResult(ctx context.Context, params json.RawMessage) 
 		Success bool   `json:"success"`
 		Output  string `json:"output,omitempty"`
 		Error   string `json:"error,omitempty"`
+		// ReportDone says whether the agent called report_done during a
+		// successful run (issue #312).
+		ReportDone bool `json:"report_done"`
 	}
 
 	if err := json.Unmarshal(params, &result); err != nil {
@@ -1592,16 +1594,24 @@ func (s *Server) handleGuestResult(ctx context.Context, params json.RawMessage) 
 	}
 
 	var statusStr string
-	if result.Success {
-		if err := s.orchestrator.CompleteTask(result.TaskID, guestID, result.Output); err != nil {
-			return nil, rpc.InternalError(err.Error())
-		}
-		statusStr = "COMPLETED"
-	} else {
+	switch {
+	case !result.Success:
 		if err := s.orchestrator.FailTask(result.TaskID, guestID, result.Error); err != nil {
 			return nil, rpc.InternalError(err.Error())
 		}
 		statusStr = "FAILED"
+	case result.ReportDone:
+		if err := s.orchestrator.CompleteTask(result.TaskID, guestID, result.Output); err != nil {
+			return nil, rpc.InternalError(err.Error())
+		}
+		statusStr = "COMPLETED"
+	default:
+		// The run settled without the agent declaring itself done
+		// (issue #312).
+		if err := s.orchestrator.IncompleteTask(result.TaskID, guestID, result.Output); err != nil {
+			return nil, rpc.InternalError(err.Error())
+		}
+		statusStr = "INCOMPLETE"
 	}
 
 	// Flush any remaining accumulated logs for this task
@@ -1833,8 +1843,7 @@ func (s *Server) handleGuestDisconnect(connectionID string) {
 	}
 
 	task, ok := s.orchestrator.GetTask(guest.TaskID)
-	if !ok || task.Status == queue.TaskStatusPending || task.Status == queue.TaskStatusCompleted ||
-		task.Status == queue.TaskStatusFailed || task.Status == queue.TaskStatusCancelled {
+	if !ok || task.Status == queue.TaskStatusPending || task.Status.IsTerminal() {
 		return // Task not active or already handled
 	}
 
@@ -2555,8 +2564,7 @@ func (s *Server) handleTaskCancelHTTP(w http.ResponseWriter, r *http.Request, ta
 	}
 
 	// Terminal states cannot be cancelled
-	switch task.Status {
-	case queue.TaskStatusCompleted, queue.TaskStatusFailed, queue.TaskStatusCancelled:
+	if task.Status.IsTerminal() {
 		http.Error(w, fmt.Sprintf("task already %s", task.Status), http.StatusConflict)
 		return
 	}

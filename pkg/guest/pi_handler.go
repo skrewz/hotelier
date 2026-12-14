@@ -349,6 +349,16 @@ func (h *PIHandler) ExecuteTask(ctx context.Context, task TaskAssignment, sendLo
 		taskPath = "/task"
 	}
 
+	// Write the report_done extension into the task's tmp directory and
+	// point pi at it via --extension, so every guest session registers
+	// the tool (issue #312). taskPath is that same directory as the
+	// subprocess sees it: the host path without a jail, /task/tmp within
+	// one — which is already the subprocess's TMPDIR.
+	extensionPath, err := writeReportDoneExtension(workDir, taskPath)
+	if err != nil {
+		return nil, err
+	}
+
 	// Resolve persona env vars for the pi subprocess.
 	// Files were already applied inside prepareTaskDir for both
 	// the repo and non-repo paths.
@@ -375,7 +385,7 @@ func (h *PIHandler) ExecuteTask(ctx context.Context, task TaskAssignment, sendLo
 	// TMPDIR points to a per-task temp directory to prevent resource contention
 	// between concurrent tasks. See issue #59.
 	taskEnv := map[string]string{
-		"TMPDIR": filepath.Join(taskPath, "tmp"),
+		"TMPDIR": filepath.Join(taskPath, taskTmpDirName),
 	}
 	// Merge persona env vars (persona vars take precedence over defaults)
 	for k, v := range personaEnv {
@@ -386,7 +396,7 @@ func (h *PIHandler) ExecuteTask(ctx context.Context, task TaskAssignment, sendLo
 	if jail != nil {
 		jailSpecPath = jail.SpecPath()
 	}
-	if err := h.resetClientWithEnv(ctx, workDir, task.TaskID, jailSpecPath, sendLog, taskEnv); err != nil {
+	if err := h.resetClientWithEnv(ctx, workDir, task.TaskID, jailSpecPath, extensionPath, sendLog, taskEnv); err != nil {
 		h.log.Printf("[PI] spawn failed: %v", err)
 		_ = sendLog(LogEntry{TaskID: task.TaskID, Line: fmt.Sprintf("Spawn failed: %v", err), Level: "error"})
 		return nil, fmt.Errorf("reset pi client with working dir %s: %w", workDir, err)
@@ -492,6 +502,9 @@ func (h *PIHandler) ExecuteTask(ctx context.Context, task TaskAssignment, sendLo
 	// fires → main loop receives on done → reads settledReceived.
 	// The channel close provides the happens-before guarantee.
 	var settledReceived bool
+	// reportDoneSeen records whether a report_done call ran during this
+	// run (issue #312). Same ordering as settledReceived.
+	var reportDoneSeen bool
 
 	go func() {
 		defer close(done)
@@ -587,6 +600,12 @@ func (h *PIHandler) ExecuteTask(ctx context.Context, task TaskAssignment, sendLo
 					settleInFlight(toolID)
 					result := pi.ToolResult(event)
 					isErr := event.IsError
+					// A call pi rejects before execute() still emits
+					// tool_execution_start, so the declaration counts only
+					// when the tool actually ran (issue #312).
+					if toolName == ReportDoneTool && !isErr {
+						reportDoneSeen = true
+					}
 					var line string
 					if isErr {
 						line = fmt.Sprintf("[TOOL_END] %s (id: %s) [ERROR]", toolName, toolID)
@@ -737,10 +756,16 @@ func (h *PIHandler) ExecuteTask(ctx context.Context, task TaskAssignment, sendLo
 			}
 
 			// Normal completion — still attach diagnostics for reference
+			if !reportDoneSeen {
+				if err := sendLog(LogEntry{TaskID: task.TaskID, Line: "Settled without report_done; recording INCOMPLETE", Level: "warning"}); err != nil {
+					h.log.Printf("[PI] failed to send log: %v", err)
+				}
+			}
 			return &TaskResult{
 				TaskID:      task.TaskID,
 				Success:     true,
 				Output:      output.String(),
+				ReportDone:  reportDoneSeen,
 				Diagnostics: diagnostics,
 			}, nil
 		case <-ctx.Done():
@@ -803,6 +828,12 @@ func (h *PIHandler) ExecuteTask(ctx context.Context, task TaskAssignment, sendLo
 	}
 }
 
+// taskTmpDirName is the per-task temp subdirectory of a task dir: it is
+// the pi subprocess's TMPDIR (issue #59) and holds the report_done
+// extension the guest loads (issue #312), so the host path and the
+// subprocess path of that file are composed from this one name.
+const taskTmpDirName = "tmp"
+
 // prepareTaskDir creates a task-specific directory and returns
 // the path to use as the working directory for the pi subprocess.
 // If repoRef is non-empty, the repository is cloned into the task directory
@@ -827,7 +858,7 @@ func (h *PIHandler) prepareTaskDir(ctx context.Context, taskID, repoRef string, 
 	// Create a tmp subdirectory for this task's TMPDIR.
 	// This isolates temp files (git, npm, etc.) from other concurrent tasks.
 	// See issue #59.
-	tmpDir := filepath.Join(taskDir, "tmp")
+	tmpDir := filepath.Join(taskDir, taskTmpDirName)
 	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
 		return "", fmt.Errorf("create task tmp dir %s: %w", tmpDir, err)
 	}
@@ -1034,7 +1065,7 @@ func (h *PIHandler) restartClient(ctx context.Context) error {
 // resetClient restarts the pi subprocess with a new working directory.
 // This is needed per-task so the guest operates inside the cloned repo tree.
 func (h *PIHandler) resetClient(ctx context.Context, workDir string, taskID string, sendLog func(LogEntry) error) error {
-	return h.resetClientWithEnv(ctx, workDir, taskID, "", sendLog, nil)
+	return h.resetClientWithEnv(ctx, workDir, taskID, "", "", sendLog, nil)
 }
 
 // resetClientWithEnv restarts the pi subprocess with a new working directory
@@ -1046,8 +1077,12 @@ func (h *PIHandler) resetClient(ctx context.Context, workDir string, taskID stri
 // subprocess is spawned into (issue #51); the task directory is mounted
 // at /task inside the jail.
 //
+// extensionPath, when non-empty, is a pi extension file loaded into the
+// session via --extension; the task flow uses it to register the
+// report_done tool (issue #312).
+//
 // Retries up to 3 times with exponential backoff on failure.
-func (h *PIHandler) resetClientWithEnv(ctx context.Context, workDir string, taskID, jailSpecPath string, sendLog func(LogEntry) error, env map[string]string) error {
+func (h *PIHandler) resetClientWithEnv(ctx context.Context, workDir string, taskID, jailSpecPath, extensionPath string, sendLog func(LogEntry) error, env map[string]string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -1077,6 +1112,7 @@ func (h *PIHandler) resetClientWithEnv(ctx context.Context, workDir string, task
 			Env:           env,
 			ExecPath:      h.piExecPath,
 			JailSpecPath:  jailSpecPath,
+			ExtensionPath: extensionPath,
 			SpawnOutput: func(line string) {
 				// Echo spawn-phase output to guest logs for troubleshooting.
 				// See issue #19: without this, spawn failures produce silence.
