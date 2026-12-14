@@ -1035,11 +1035,15 @@ func (o *Orchestrator) ReconcileGuest(guestID string) ReconcileState {
 		o.logf("guest %s reconciled: task %s re-queued, set IDLE", guestID, task.ID)
 		return ReconcileState{Status: queue.TaskStatusPending}
 
-	case queue.TaskStatusCompleted, queue.TaskStatusFailed, queue.TaskStatusCancelled, queue.TaskStatusIncomplete:
-		// Task is terminal — guest's work is done.
-		o.releaseGuestInternal(guestID)
-		o.logf("guest %s reconciled: task %s terminal (%s), set IDLE", guestID, task.ID, task.Status)
-		return ReconcileState{Status: task.Status, TaskID: task.ID}
+	default:
+		// Task is terminal — guest's work is done. Read from the one
+		// definition of terminal rather than enumerating it here, so a
+		// future status cannot fall past this case unrecognised.
+		if task.Status.IsTerminal() {
+			o.releaseGuestInternal(guestID)
+			o.logf("guest %s reconciled: task %s terminal (%s), set IDLE", guestID, task.ID, task.Status)
+			return ReconcileState{Status: task.Status, TaskID: task.ID}
+		}
 	}
 
 	return ReconcileState{Status: queue.TaskStatusPending}
