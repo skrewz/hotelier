@@ -54,11 +54,21 @@ func runFakePiScript(t *testing.T, taskID string, scriptLines []string, tune fun
 
 	var script strings.Builder
 	script.WriteString(`#!/usr/bin/env python3
-import sys, json, time
+import sys, json, os, time
 
 def emit(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
     sys.stdout.flush()
+
+# The guest loads the report_done extension out of the task tree, so a
+# spawn that names one must name a file that exists (issue #312): this
+# pins both halves of that seam — the write, and the argument carrying the
+# path pi reads it from, host path or jail path.
+if "--extension" in sys.argv:
+    extension = sys.argv[sys.argv.index("--extension") + 1]
+    if not os.path.isfile(extension):
+        sys.stderr.write("fake pi: extension %s is not a file\n" % extension)
+        sys.exit(9)
 
 try:
     sys.stdin.readline()

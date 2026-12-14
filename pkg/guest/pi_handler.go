@@ -351,13 +351,13 @@ func (h *PIHandler) ExecuteTask(ctx context.Context, task TaskAssignment, sendLo
 
 	// Write the report_done extension into the task's tmp directory and
 	// point pi at it via --extension, so every guest session registers
-	// the tool (issue #312). The path given to pi is the one the
-	// subprocess sees: the task dir sits at /task inside the jail, and
-	// its tmp subdirectory is already the subprocess's TMPDIR.
-	if err := os.WriteFile(filepath.Join(workDir, "tmp", reportDoneFileName), reportDoneScript, 0o644); err != nil {
-		return nil, fmt.Errorf("write report_done extension: %w", err)
+	// the tool (issue #312). taskPath is that same directory as the
+	// subprocess sees it: the host path without a jail, /task/tmp within
+	// one — which is already the subprocess's TMPDIR.
+	extensionPath, err := writeReportDoneExtension(workDir, taskPath)
+	if err != nil {
+		return nil, err
 	}
-	extensionPath := filepath.Join(taskPath, "tmp", reportDoneFileName)
 
 	// Resolve persona env vars for the pi subprocess.
 	// Files were already applied inside prepareTaskDir for both
@@ -385,7 +385,7 @@ func (h *PIHandler) ExecuteTask(ctx context.Context, task TaskAssignment, sendLo
 	// TMPDIR points to a per-task temp directory to prevent resource contention
 	// between concurrent tasks. See issue #59.
 	taskEnv := map[string]string{
-		"TMPDIR": filepath.Join(taskPath, "tmp"),
+		"TMPDIR": filepath.Join(taskPath, taskTmpDirName),
 	}
 	// Merge persona env vars (persona vars take precedence over defaults)
 	for k, v := range personaEnv {
@@ -502,12 +502,8 @@ func (h *PIHandler) ExecuteTask(ctx context.Context, task TaskAssignment, sendLo
 	// fires → main loop receives on done → reads settledReceived.
 	// The channel close provides the happens-before guarantee.
 	var settledReceived bool
-	// reportDoneSeen records whether the agent called the report_done
-	// extension tool during this run. A run that settles without it ended
-	// without the agent declaring itself finished — a truncated provider
-	// stream looks exactly like that from here — and is recorded as
-	// INCOMPLETE rather than COMPLETED. See issue #312. Same ordering as
-	// settledReceived.
+	// reportDoneSeen records whether the agent called report_done during
+	// this run (issue #312). Same ordering as settledReceived.
 	var reportDoneSeen bool
 
 	go func() {
@@ -824,6 +820,12 @@ func (h *PIHandler) ExecuteTask(ctx context.Context, task TaskAssignment, sendLo
 	}
 }
 
+// taskTmpDirName is the per-task temp subdirectory of a task dir: it is
+// the pi subprocess's TMPDIR (issue #59) and holds the report_done
+// extension the guest loads (issue #312), so the host path and the
+// subprocess path of that file are composed from this one name.
+const taskTmpDirName = "tmp"
+
 // prepareTaskDir creates a task-specific directory and returns
 // the path to use as the working directory for the pi subprocess.
 // If repoRef is non-empty, the repository is cloned into the task directory
@@ -848,7 +850,7 @@ func (h *PIHandler) prepareTaskDir(ctx context.Context, taskID, repoRef string, 
 	// Create a tmp subdirectory for this task's TMPDIR.
 	// This isolates temp files (git, npm, etc.) from other concurrent tasks.
 	// See issue #59.
-	tmpDir := filepath.Join(taskDir, "tmp")
+	tmpDir := filepath.Join(taskDir, taskTmpDirName)
 	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
 		return "", fmt.Errorf("create task tmp dir %s: %w", tmpDir, err)
 	}
