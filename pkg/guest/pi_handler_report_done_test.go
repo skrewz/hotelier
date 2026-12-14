@@ -72,6 +72,20 @@ func TestExecuteTask_ReportDoneRejected_LeavesResultUnflagged(t *testing.T) {
 	}
 }
 
+// The tool name and the terminating result are contracts between this
+// embedded script and the Go detection code, which cannot see the script.
+// A rename or a dropped terminate on either side would mislabel every task
+// in the fleet with the suite green.
+func TestReportDoneScript_PinsGoContracts(t *testing.T) {
+	script := string(reportDoneScript)
+	if want := `name: "` + ReportDoneTool + `"`; !strings.Contains(script, want) {
+		t.Errorf("extension does not register the tool under ReportDoneTool (%s)", want)
+	}
+	if !strings.Contains(script, "terminate: true") {
+		t.Error("extension does not terminate the run on the report_done call")
+	}
+}
+
 // The extension is written on the host, outside the jail, into a directory
 // a task checkout can alias by renaming a top-level entry over it (see
 // cloneRepo). Neither component may be followed, or a repository gains a

@@ -39,7 +39,6 @@ export default function (pi) {
 				// the agent declared itself finished, which is the final act
 				// this tool exists to be.
 				terminate: true,
-				details: undefined,
 			};
 		},
 	});
