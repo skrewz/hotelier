@@ -656,7 +656,7 @@ tasks re-enter as they were; assigned and running tasks re-enter as PENDING
 (their original prompt, tags, priority, title, URL and creation time are
 preserved) and are (re-)assigned afresh when guests reconnect — a running
 task is effectively re-started from the beginning. Terminal tasks
-(completed, failed, cancelled) are not persisted.
+(completed, failed, cancelled, incomplete) are not persisted.
 
 Run with queue persistence:
 

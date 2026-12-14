@@ -71,9 +71,8 @@ type TaskResult struct {
 	Success bool   `json:"success"`
 	Output  string `json:"output,omitempty"`
 	Error   string `json:"error,omitempty"`
-	// ReportDone records whether the agent called the report_done tool
-	// during a successful run. A run that settled without it is completed
-	// as INCOMPLETE by the host. See issue #312.
+	// ReportDone records whether the agent called report_done during a
+	// successful run (issue #312).
 	ReportDone bool `json:"report_done"`
 	// Diagnostics contains exit-time diagnostic information.
 	// Populated for all task completions to aid troubleshooting.

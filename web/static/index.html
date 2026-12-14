@@ -619,11 +619,20 @@
         // the task views can say which machine a task is running on (issue #238).
         const guestHosts = {};
 
+        // Task statuses with no transition out of them. Kept in one set so
+        // a fifth terminal status is one edit here rather than one per
+        // control; queue.TaskStatus.IsTerminal is the Go-side twin.
+        const TERMINAL_STATUSES = new Set(['COMPLETED', 'FAILED', 'CANCELLED', 'INCOMPLETE']);
+
         // Task status filter state.  Keys are status strings (e.g. "COMPLETED").
         // true = shown, false = hidden.  Defaults: PENDING, COMPLETED and
         // CANCELLED hidden, all others shown. Cancelled tasks joined the
-        // hidden set for issue #289 — a settled terminal task has no live
-        // signal to report. The toggles below the bar reveal them on demand.
+        // hidden set for issue #289 — a settled terminal task that ended as
+        // intended has no live signal to report. INCOMPLETE stays shown for
+        // the opposite reason: like FAILED, it is a task that reached a
+        // terminal state without the work being done, so it is exactly what
+        // an operator needs to notice. The toggles below the bar reveal the
+        // hidden ones on demand.
         let taskFilter = {
             PENDING:   false,
             ASSIGNED:  true,
@@ -1286,7 +1295,7 @@
                     const errorText = t.error.length > 120 ? t.error.substring(0, 120) + '...' : t.error;
                     errorHtml = `<div class="task-prompt" style="color:#fca5a5;">⚠ ${escapeHtml(errorText)}</div>`;
                 }
-                const isCancellable = t.status !== 'COMPLETED' && t.status !== 'FAILED' && t.status !== 'CANCELLED' && t.status !== 'INCOMPLETE';
+                const isCancellable = !TERMINAL_STATUSES.has(t.status);
                 const cancelBtn = isCancellable ? `<button class="btn btn-sm btn-danger" data-task-id="${escapeAttr(t.id)}" onclick="event.stopPropagation(); cancelTask(this.dataset.taskId)">✖</button>` : '';
                 const isRerunnable = t.status === 'FAILED' || t.status === 'CANCELLED';
                 const rerunBtn = isRerunnable ? `<button class="btn btn-sm btn-ghost" data-task-id="${escapeAttr(t.id)}" onclick="event.stopPropagation(); rerunTask(this.dataset.taskId)">🔄</button>` : '';
@@ -2493,7 +2502,7 @@
                         <button class="btn btn-sm btn-ghost task-detail-fullscreen-btn" onclick="toggleLogsFullscreen()" aria-pressed="false" title="View these logs in full screen">&#x26F6; Full screen</button>
                         <button class="btn btn-sm btn-ghost download-task-btn" data-task-id="${escapeAttr(task.id)}" onclick="downloadTaskLog(this.dataset.taskId)" title="Download the whole trace as JSONL">⬇ Download</button>
                         <button class="btn btn-sm btn-ghost" data-task-id="${escapeAttr(task.id)}" onclick="rerunTask(this.dataset.taskId)">🔄 Re-run</button>
-                        ${task.status !== 'COMPLETED' && task.status !== 'FAILED' && task.status !== 'CANCELLED' && task.status !== 'INCOMPLETE' ? `<button class="btn btn-sm btn-danger" data-task-id="${escapeAttr(task.id)}" onclick="cancelTask(this.dataset.taskId)">✖ Cancel</button>` : ''}
+                        ${!TERMINAL_STATUSES.has(task.status) ? `<button class="btn btn-sm btn-danger" data-task-id="${escapeAttr(task.id)}" onclick="cancelTask(this.dataset.taskId)">✖ Cancel</button>` : ''}
                         <button class="btn btn-sm btn-ghost" onclick="closeTaskDetail()">Close</button>
                     </div>
                 </div>

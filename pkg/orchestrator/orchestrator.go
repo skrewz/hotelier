@@ -34,8 +34,7 @@ const (
 	// EventCompleted, EventFailed, EventCancelled and EventIncomplete fire
 	// on the terminal transitions; seconds carries the time from assignment
 	// to the transition, or noDuration when the task never left PENDING.
-	// EventIncomplete marks a run that settled without calling report_done
-	// (issue #312).
+	// EventIncomplete is the run that settled without report_done (#312).
 	EventCompleted  = "completed"
 	EventFailed     = "failed"
 	EventCancelled  = "cancelled"
@@ -456,10 +455,8 @@ func (o *Orchestrator) CompleteTask(taskID, guestID, result string) error {
 // Task: RUNNING|ASSIGNED → INCOMPLETE
 // Guest: RUNNING → IDLE (TaskID cleared)
 //
-// It is the terminal state for a run that settled cleanly but never called
-// report_done: the agent believed it finished but never declared itself
-// done, which is what a provider stream truncated at a valid stop looks
-// like from the orchestrator layer. See issue #312.
+// It is the terminal state for a run that settled without calling
+// report_done (issue #312).
 //
 // Idempotent: if task is already terminal, returns nil.
 func (o *Orchestrator) IncompleteTask(taskID, guestID, result string) error {
@@ -1316,13 +1313,10 @@ func (o *Orchestrator) RemoveStaleGuests(timeout time.Duration) []StaleGuest {
 
 // --- Internal helpers (caller must hold o.mu) ---
 
-// isTerminalStatus returns true if the task status is terminal
-// (COMPLETED, FAILED, CANCELLED, or INCOMPLETE).
+// isTerminalStatus reports whether the status is terminal; it defers to
+// queue.TaskStatus.IsTerminal so "terminal" has one definition.
 func (o *Orchestrator) isTerminalStatus(status queue.TaskStatus) bool {
-	return status == queue.TaskStatusCompleted ||
-		status == queue.TaskStatusFailed ||
-		status == queue.TaskStatusCancelled ||
-		status == queue.TaskStatusIncomplete
+	return status.IsTerminal()
 }
 
 func (o *Orchestrator) requeueTaskInternal(taskID string) {

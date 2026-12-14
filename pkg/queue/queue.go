@@ -19,13 +19,21 @@ const (
 	TaskStatusCompleted
 	TaskStatusFailed
 	TaskStatusCancelled
-	// TaskStatusIncomplete marks a task whose pi subprocess settled
-	// cleanly but never called report_done: the run ended without the
-	// agent declaring itself finished, which is what a truncated
-	// provider stream looks like from the orchestrator layer.
-	// See issue #312.
+	// TaskStatusIncomplete marks a run that settled without calling
+	// report_done (issue #312). It is terminal.
 	TaskStatusIncomplete
 )
+
+// IsTerminal reports whether the status is one no transition leaves:
+// COMPLETED, FAILED, CANCELLED or INCOMPLETE. It is the single definition
+// every package reads "is this task finished?" from.
+func (s TaskStatus) IsTerminal() bool {
+	switch s {
+	case TaskStatusCompleted, TaskStatusFailed, TaskStatusCancelled, TaskStatusIncomplete:
+		return true
+	}
+	return false
+}
 
 func (s TaskStatus) String() string {
 	switch s {
@@ -638,12 +646,13 @@ func (q *TaskQueue) Remove(taskID string) error {
 // validTransition checks if a status transition is valid.
 func (q *TaskQueue) validTransition(from, to TaskStatus) bool {
 	validTransitions := map[TaskStatus][]TaskStatus{
-		TaskStatusPending:   {TaskStatusAssigned, TaskStatusCancelled},
-		TaskStatusAssigned:  {TaskStatusRunning, TaskStatusCancelled, TaskStatusPending},
-		TaskStatusRunning:   {TaskStatusCompleted, TaskStatusFailed, TaskStatusCancelled, TaskStatusPending},
-		TaskStatusCompleted: {},
-		TaskStatusFailed:    {},
-		TaskStatusCancelled: {},
+		TaskStatusPending:    {TaskStatusAssigned, TaskStatusCancelled},
+		TaskStatusAssigned:   {TaskStatusRunning, TaskStatusCancelled, TaskStatusPending, TaskStatusIncomplete},
+		TaskStatusRunning:    {TaskStatusCompleted, TaskStatusFailed, TaskStatusCancelled, TaskStatusPending, TaskStatusIncomplete},
+		TaskStatusCompleted:  {},
+		TaskStatusFailed:     {},
+		TaskStatusCancelled:  {},
+		TaskStatusIncomplete: {},
 	}
 
 	allowed, ok := validTransitions[from]
