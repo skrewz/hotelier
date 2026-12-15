@@ -174,6 +174,12 @@ type GuestConfig struct {
 	// and reconnecting (seconds, 0 = default 30 —
 	// rpc.DefaultKeepalivePongTimeout; issue #220).
 	KeepalivePongTimeout int `yaml:"keepalive_pong_timeout"`
+	// MaxTaskNudges is the number of nudge messages a guest sends to a
+	// task's still-running pi session when a run settles without calling
+	// report_done (issue #313). A settle still lacking the declaration
+	// after the last nudge gives the task up as FAILED. 0 disables
+	// nudging: such a settle stays terminal INCOMPLETE (issue #312).
+	MaxTaskNudges int `yaml:"max_task_nudges"`
 	// WorkingDir is the base working directory for task execution.
 	WorkingDir string `yaml:"working_dir"`
 	// LogLevel is the logging level (debug, info, warn, error).
@@ -223,6 +229,7 @@ func DefaultGuestConfig() GuestConfig {
 	return GuestConfig{
 		TaskTimeout:       0, // no deadline (the server's value is not inherited)
 		HeartbeatInterval: 0, // use server default
+		MaxTaskNudges:     5,
 		LogLevel:          "info",
 		ClientCert:        "",
 		ClientKey:         "",
@@ -582,6 +589,9 @@ func LoadGuestConfig(path string) (GuestConfig, error) {
 	}
 	if err := validateHomeCopies(cfg.HomeCopies); err != nil {
 		return cfg, err
+	}
+	if cfg.MaxTaskNudges < 0 {
+		return cfg, fmt.Errorf("max_task_nudges must not be negative (0 disables nudging)")
 	}
 	return cfg, nil
 }

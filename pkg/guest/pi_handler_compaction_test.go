@@ -100,9 +100,17 @@ for _ in range(10):
 
 	h := NewPIHandler(baseDir, "", "", "")
 	h.jailEnabled = false // non-jail flow; jail covered by dedicated tests
+	// These fakes emit a fixed event sequence and then exit, so there is
+	// no live session for a nudge to reach (issue #313); nudging is
+	// disabled here to keep the fixture focused on event handling. Nudge
+	// behaviour has its own tests in pi_handler_nudge_test.go.
+	h.maxTaskNudges = 0
 	if tune != nil {
 		tune(h)
 	}
+	// Interactive fakes block on stdin after their last settle; stop the
+	// client so no fake pi outlives the test.
+	t.Cleanup(func() { h.Stop(context.Background()) })
 
 	// The log callback is invoked from multiple goroutines (the event loop
 	// and the spawn-output path), so guard the shared slice.

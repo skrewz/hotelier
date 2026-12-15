@@ -131,6 +131,9 @@ func createPIHandler(cfg config.GuestConfig, debug bool) (guest.Handler, func())
 	// The guest's advertised capabilities also come from the config: they
 	// decide the jail's uid map shape (issue #306).
 	h.SetTags(cfg.Tags)
+	// The nudge ceiling for runs that settle without report_done (issue
+	// #313); the config default is 5, 0 disables nudging.
+	h.SetMaxTaskNudges(cfg.MaxTaskNudges)
 	if err := h.Start(context.Background()); err != nil {
 		log.Fatalf("failed to start pi handler: %v", err)
 	}

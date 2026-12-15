@@ -66,6 +66,13 @@ type PIHandler struct {
 	idleTimeout       time.Duration
 	idleCheckInterval time.Duration
 	idleCeiling       time.Duration
+	// maxTaskNudges is the ceiling on nudge messages sent to a task's pi
+	// session when a run settles without calling report_done (issue #313).
+	// NewPIHandler* starts at defaultMaxTaskNudges; 0 disables nudging and
+	// leaves such a settle terminal INCOMPLETE (issue #312). Set from the
+	// guest config's max_task_nudges via SetMaxTaskNudges before any task
+	// runs, so task goroutines read it without a lock (like homeCopies).
+	maxTaskNudges int
 }
 
 const (
@@ -84,7 +91,18 @@ const (
 	// any silent call worth keeping; where a longer task deadline is
 	// configured, this ceiling fires first.
 	defaultIdleCeiling = 4 * time.Hour
+
+	// defaultMaxTaskNudges is the production default for the nudge
+	// ceiling (issue #313): five chances for a session that settled
+	// without report_done to be asked to call it before the task is given
+	// up on as FAILED.
+	defaultMaxTaskNudges = 5
 )
+
+// nudgeMessage is the follow-up prompt sent to a session that settled
+// without calling report_done (issue #313). It starts a new run in pi with
+// the same conversation history.
+const nudgeMessage = "Early task exit detected; if this task is completed, please use the `report_done` tool."
 
 // NewPIHandler creates a new PIHandler.
 func NewPIHandler(cwd string, provider, model, thinkingLevel string) *PIHandler {
@@ -112,6 +130,15 @@ func (h *PIHandler) SetHomeCopies(entries []string) {
 // (issue #306).
 func (h *PIHandler) SetTags(tags []string) {
 	h.tags = tags
+}
+
+// SetMaxTaskNudges configures the ceiling on nudge messages sent to a
+// task's pi session when a run settles without calling report_done (issue
+// #313). 0 disables nudging: such a settle stays terminal INCOMPLETE
+// (issue #312). Like SetHomeCopies it is called once at construction,
+// before any task runs.
+func (h *PIHandler) SetMaxTaskNudges(n int) {
+	h.maxTaskNudges = n
 }
 
 // NewPIHandlerDebug creates a new PIHandler with optional RPC debug logging.
@@ -145,13 +172,14 @@ func NewPIHandlerDebug(cwd string, provider, model, thinkingLevel string, debug 
 		ExecPath:      piExecPath,
 	}
 	return &PIHandler{
-		baseCWD:     cwd,
-		client:      pi.NewClient(cfg),
-		log:         logger,
-		debug:       debug,
-		piExecPath:  piExecPath,
-		removeDir:   fsutil.RemoveAllForce,
-		jailEnabled: true,
+		baseCWD:       cwd,
+		client:        pi.NewClient(cfg),
+		log:           logger,
+		debug:         debug,
+		piExecPath:    piExecPath,
+		removeDir:     fsutil.RemoveAllForce,
+		jailEnabled:   true,
+		maxTaskNudges: defaultMaxTaskNudges,
 	}
 }
 
@@ -501,12 +529,22 @@ func (h *PIHandler) ExecuteTask(ctx context.Context, task TaskAssignment, sendLo
 	// Ordering: goroutine sets settledReceived → returns → deferred close(done)
 	// fires → main loop receives on done → reads settledReceived.
 	// The channel close provides the happens-before guarantee.
-	var settledReceived bool
 	// reportDoneSeen records whether a report_done call ran during this
-	// run (issue #312). Same ordering as settledReceived.
+	// run (issue #312). Same ordering as settledReceived. Reset before
+	// each run, including the runs a nudge starts (issue #313).
+	var settledReceived bool
 	var reportDoneSeen bool
 
-	go func() {
+	// Nudge loop state (issue #313): pi RPC mode stays alive after
+	// agent_settled, so a run that settled without report_done can be
+	// asked — up to maxNudges times — to finish by calling the tool. The
+	// settle after the last nudge gives the task up as FAILED.
+	maxNudges := h.maxTaskNudges
+	nudgesSent := 0
+
+	// consumeEvents streams one run's events until it settles; the run
+	// loop below restarts it after each nudge.
+	consumeEvents := func(done chan struct{}) {
 		defer close(done)
 		eventCount := 0
 		for event := range eventCh {
@@ -682,7 +720,9 @@ func (h *PIHandler) ExecuteTask(ctx context.Context, task TaskAssignment, sendLo
 				}
 			}
 		}
-	}()
+	}
+
+	go consumeEvents(done)
 
 	// Wait for completion or context cancellation.
 	// The context is driven by the guest's task timeout (configurable) or
@@ -706,6 +746,7 @@ func (h *PIHandler) ExecuteTask(ctx context.Context, task TaskAssignment, sendLo
 	// an hour-long call would otherwise print an identical line every tick.
 	notedDisarm := false
 
+runLoop:
 	for {
 		select {
 		case <-done:
@@ -755,19 +796,74 @@ func (h *PIHandler) ExecuteTask(ctx context.Context, task TaskAssignment, sendLo
 				}, nil
 			}
 
-			// Normal completion — still attach diagnostics for reference
-			if !reportDoneSeen {
+			if reportDoneSeen {
+				return &TaskResult{
+					TaskID:      task.TaskID,
+					Success:     true,
+					Output:      output.String(),
+					ReportDone:  true,
+					Diagnostics: diagnostics,
+				}, nil
+			}
+
+			// The run settled without the agent declaring itself done
+			// (issue #312). With nudging enabled (the default), the live
+			// session gets another chance to finish (issue #313).
+			if maxNudges == 0 {
 				if err := sendLog(LogEntry{TaskID: task.TaskID, Line: "Settled without report_done; recording INCOMPLETE", Level: "warning"}); err != nil {
 					h.log.Printf("[PI] failed to send log: %v", err)
 				}
+				return &TaskResult{
+					TaskID:      task.TaskID,
+					Success:     true,
+					Output:      output.String(),
+					ReportDone:  false,
+					Diagnostics: diagnostics,
+				}, nil
 			}
-			return &TaskResult{
-				TaskID:      task.TaskID,
-				Success:     true,
-				Output:      output.String(),
-				ReportDone:  reportDoneSeen,
-				Diagnostics: diagnostics,
-			}, nil
+			if nudgesSent >= maxNudges {
+				errMsg := fmt.Sprintf("task settled without calling report_done after %d nudge(s)", nudgesSent)
+				if err := sendLog(LogEntry{TaskID: task.TaskID, Line: "Settled without report_done " + errMsg, Level: "warning"}); err != nil {
+					h.log.Printf("[PI] failed to send log: %v", err)
+				}
+				return &TaskResult{
+					TaskID:      task.TaskID,
+					Success:     false,
+					Output:      output.String(),
+					Error:       errMsg,
+					Diagnostics: diagnostics,
+				}, nil
+			}
+
+			nudgesSent++
+			nudgeLine := fmt.Sprintf("Settled without report_done; sending nudge %d/%d", nudgesSent, maxNudges)
+			if err := sendLog(LogEntry{TaskID: task.TaskID, Line: nudgeLine, Level: "warning"}); err != nil {
+				h.log.Printf("[PI] failed to send log: %v", err)
+			}
+			// Restart the consumer before writing the nudge so the new
+			// run's events are consumed from the first one. Both flags are
+			// reset here, after the previous consumer returned: the only
+			// writer of them is the consumer this new run starts.
+			done = make(chan struct{})
+			settledReceived = false
+			reportDoneSeen = false
+			go consumeEvents(done)
+			if err := h.client.Prompt(ctx, nudgeMessage); err != nil {
+				h.log.Printf("[PI] task %s: nudge could not be delivered: %v", task.TaskID, err)
+				errMsg := fmt.Sprintf("settled without report_done, and the nudge could not be delivered: %v", err)
+				return &TaskResult{
+					TaskID:      task.TaskID,
+					Success:     false,
+					Output:      output.String(),
+					Error:       errMsg,
+					Diagnostics: diagnostics,
+				}, nil
+			}
+			notedDisarm = false
+			// The done case stopped the watchdog ticker; re-arm it for the
+			// nudged run.
+			idleCheck.Reset(idleInterval)
+			continue runLoop
 		case <-ctx.Done():
 			idleCheck.Stop()
 			h.log.Printf("[PI] task %s cancelled by context", task.TaskID)

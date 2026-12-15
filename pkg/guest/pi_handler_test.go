@@ -1692,6 +1692,10 @@ emit({"type": "agent_settled"})
 
 	h := NewPIHandler(baseDir, "", "", "")
 	h.jailEnabled = false // non-jail settle flow; jail covered by dedicated tests
+	// This fake pi exits after settling, so there is no live session for
+	// a nudge; disable nudging to keep the test on the #161 behaviour
+	// (issue #313).
+	h.maxTaskNudges = 0
 
 	task := TaskAssignment{
 		TaskID: "test-waits-for-settled",
@@ -2271,6 +2275,9 @@ printf '{"type":"agent_settled"}\n'
 
 	h := NewPIHandler(baseDir, "", "", "")
 	// jailEnabled defaults to true — do NOT disable it here.
+	// The fake pi exits after settling, so there is no live session for a
+	// nudge; disable nudging (issue #313).
+	h.maxTaskNudges = 0
 	// No h.Start: ExecuteTask's restart path starts the base client.
 
 	task := TaskAssignment{TaskID: "test-jail-cleanup", Prompt: "do the thing"}
