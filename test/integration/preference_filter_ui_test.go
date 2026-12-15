@@ -304,21 +304,40 @@ const { chromium } = require('playwright');
   if (otherIdle !== '') {
     throw new Error('expected no filter on the second tab once its list had rendered, got: ' + otherIdle);
   }
+  // Pin the second tab's poll phase before each measured click: the page
+  // polls every 5000 ms and every poll carries the filter, so a scheduled
+  // poll landing inside the sub-second window would satisfy the bound with
+  // no announcement at all. A manual refresh() does not reschedule the
+  // interval, so restarting it here puts the next poll five seconds out,
+  // and only the announcement can repaint inside the bound.
+  const pinPollPhase = () => other.evaluate(() => {
+    clearInterval(refreshInterval);
+    refreshInterval = setInterval(refresh, 5000);
+  });
+  // Leave text in the second tab's field: the announcement names the
+  // queue, never this page's field, so an operator mid-way through typing
+  // must not have their work erased by another client's write.
+  await other.fill('#task-pref-filter', 'mid-typing');
   await page.fill('#task-pref-filter', 'pref-hit');
-  const beforeApply = Date.now();
+  await pinPollPhase();
   await page.click('#task-pref-apply');
-  await other.waitForFunction(() => document.getElementById('task-pref-live').textContent.includes('pref-hit'), { timeout: 1000 });
-  const learnedInMs = Date.now() - beforeApply;
-  if (learnedInMs >= 1000) {
-    throw new Error('the second tab learned of the filter only near a poll boundary: ' + learnedInMs + 'ms');
+  // waitForFunction's own timeout is the sub-second bound issue #316 asks
+  // for; with the poll phase pinned, only the announcement meets it. The
+  // options ride the third argument here — as a second argument Playwright
+  // reads them as the page function's argument and silently applies its
+  // 30s default, which is what made the old elapsed-time check load-bearing.
+  await other.waitForFunction(() => document.getElementById('task-pref-live').textContent.includes('pref-hit'), null, { timeout: 1000 });
+  if (await other.inputValue('#task-pref-filter') !== 'mid-typing') {
+    throw new Error('the announcement overwrote the second tab\'s in-progress typing');
   }
   await other.screenshot({ path: screenshotDir + '/05-open-page-shows-filter.png', fullPage: true });
+  await pinPollPhase();
   await page.click('text=✖ Clear');
   // Clearing is announced the same way, so the open page blanks too.
   await other.waitForFunction(() => {
     const el = document.getElementById('task-pref-live');
     return el.textContent === '' && getComputedStyle(el).display === 'none';
-  }, { timeout: 1000 });
+  }, null, { timeout: 1000 });
   await other.close();
 
   // The freshness guard exists because this feature created the race: the
