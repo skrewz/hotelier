@@ -103,6 +103,9 @@ for _ in range(10):
 	if tune != nil {
 		tune(h)
 	}
+	// Interactive fakes block on stdin after their last settle; stop the
+	// client so no fake pi outlives the test.
+	t.Cleanup(func() { h.Stop(context.Background()) })
 
 	// The log callback is invoked from multiple goroutines (the event loop
 	// and the spawn-output path), so guard the shared slice.

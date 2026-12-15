@@ -17,6 +17,13 @@ tags:
   - "frontend"
 task_timeout: 1800
 heartbeat_interval: 15
+# When a run settles without calling report_done, the guest sends this
+# many nudge messages to the task's still-running pi session, each
+# starting a new run with the same history (issue #313). A settle still
+# lacking the declaration after the last nudge fails the task as FAILED.
+# 0 disables nudging: such a settle stays terminal INCOMPLETE (issue
+# #312).
+max_task_nudges: 5
 # WebSocket keepalive (issue #220): the guest pings the host and
 # reconnects if nothing (data or pong) comes back within
 # keepalive_ping_interval + keepalive_pong_timeout. The ping interval is

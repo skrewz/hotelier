@@ -214,6 +214,7 @@ tags:
   - "frontend"
 heartbeat_interval: 15
 task_timeout: 1800
+max_task_nudges: 5
 keepalive_ping_interval: 10
 keepalive_pong_timeout: 30
 working_dir: "/tmp/hotelier"
@@ -226,6 +227,7 @@ log_level: "info"
 | `id` | Identity the guest registers under. Set it to something stable per machine (typically the hostname) and a process restart keeps the same identity in the registry; deployments template it. See [Guest identity](#guest-identity). | generated: `guest-<8 random hex>` |
 | `working_dir` | Base directory for task execution | `"/tmp/hotelier"` |
 | `task_timeout` | Seconds a task may run before the guest cancels it. `0` attaches no deadline at all, which leaves the idle watchdog as the only backstop: it stands down while tool calls are in flight (issue #300), so a silent build is not mistaken for a wedged agent, and four hours of continuous silence is its ceiling. | `0` (no deadline) |
+| `max_task_nudges` | How many nudge messages the guest sends to a task's still-running pi session when a run settles without calling `report_done` (issue #313). Each nudge starts a new run with the same conversation history; a settle still lacking the declaration after the last nudge fails the task as `FAILED`. `0` disables nudging: such a settle stays terminal `INCOMPLETE` (issue #312). | `5` |
 | `log_level` | Logging level (`debug`, `info`, `warn`, `error`) | `"info"` |
 | `keepalive_ping_interval` | Seconds between WebSocket ping control frames (issue #220). A peer that answers neither data nor pongs within `keepalive_ping_interval + keepalive_pong_timeout` is considered gone and the guest reconnects. `0` selects the default. | `10` |
 | `keepalive_pong_timeout` | Seconds of silence (no data, no pong) tolerated before the connection is declared dead (issue #220). Keep the total window below any reverse-proxy idle timeout. `0` selects the default. | `30` |
