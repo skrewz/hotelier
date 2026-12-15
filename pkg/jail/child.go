@@ -146,6 +146,8 @@ func RunChild(specPath string, argv []string) error {
 // innerID is ignored in range mode: mirroring puts the command at uid 0
 // in B by construction, so Plan.DropToUID / Spec.DropToUID carry no
 // meaning there even though the plan and spec still hold their default.
+// Range mode additionally gives the command a mount namespace of its own
+// (issue #310), which is what lets a nested container runtime mount at all.
 func dropAndExec(innerID int, mapGuestRange bool, argv []string) error {
 	if innerID <= 0 {
 		innerID = DropID
@@ -174,6 +176,24 @@ func dropAndExec(innerID int, mapGuestRange bool, argv []string) error {
 		return fmt.Errorf("jailchild: locate unshare: %w", err)
 	}
 	cmd := append([]string{unsharePath, "--user"}, mapArgs...)
+	// In range mode the command also gets its own mount namespace (issue
+	// #310). A nested container runtime has to mount — its shm tmpfs, its
+	// overlay mounts — and the #198 drop leaves the command unable to mount
+	// anything: the jail's mount namespace belongs to the outer user
+	// namespace A, where the command holds no CAP_SYS_ADMIN. Asking for both
+	// namespaces here puts the new mount namespace under B instead, where
+	// mounting is legal. The same ownership rule is why the hole stays
+	// closed: A's mounts come in as copies that are locked against a "less
+	// privileged" namespace, so umount and rebind still fail even though
+	// shadowing one with a mount of the command's own succeeds
+	// (mount_namespaces(7),
+	// https://man7.org/linux/man-pages/man7/mount_namespaces.7.html).
+	// TestJail_RunChild_RangeMapped probes both halves. Outside range mode no
+	// mount flag is added: a guest that does not advertise the podman
+	// capability gets today's spawn.
+	if mapGuestRange {
+		cmd = append(cmd, "--mount")
+	}
 	cmd = append(cmd, "--")
 	cmd = append(cmd, argv...)
 	// Replace the process with the command (via the drop). The
@@ -290,12 +310,20 @@ func mountOne(m Mount, target string) error {
 // user namespace (kernel fs/namei.c do_mknod), which an unprivileged
 // namespace never has — binding is the workaround bubblewrap uses.
 //
+// A node may sit below /dev itself (net/tun, issue #310); a tmpfs has no
+// subdirectories until they are made, so the node's parent is created
+// before its placeholder — without that, opening the placeholder is the
+// failure ("open dev/net/tun: no such file or directory").
+//
 // A fresh devpts (with the standard /dev/ptmx symlink) gives the agent
 // working PTYs, and /dev/shm a private shared-memory area (node and
 // friends fall back to /tmp if it is absent).
 func setupDev(devNodes []string) error {
 	for _, name := range devNodes {
 		placeholder := filepath.Join("dev", name)
+		if err := os.MkdirAll(filepath.Dir(placeholder), 0o755); err != nil {
+			return fmt.Errorf("jailchild: create parent of /dev/%s: %w", name, err)
+		}
 		f, err := os.OpenFile(placeholder, os.O_CREATE, 0o666)
 		if err != nil {
 			return fmt.Errorf("jailchild: create /dev/%s placeholder: %w", name, err)

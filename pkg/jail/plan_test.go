@@ -26,6 +26,163 @@ func TestBuildPlan_MapGuestRange(t *testing.T) {
 	}
 }
 
+// mountAt returns the mount planned at path.
+func mountAt(p Plan, path string) Mount {
+	for _, m := range p.Mounts {
+		if m.Path == path {
+			return m
+		}
+	}
+	return Mount{}
+}
+
+// TestBuildPlan_NestedRuntimeLayout verifies the filesystem shape a nested
+// container runtime needs (issue #310) and, just as importantly, that it
+// appears in range-mapped mode only: a guest that does not advertise the
+// podman capability must get exactly today's jail.
+func TestBuildPlan_NestedRuntimeLayout(t *testing.T) {
+	facts := func(rangeMode, tun, containers bool) Facts {
+		return Facts{
+			TaskDir:          "/home/guest/tasks/task-1",
+			HomeDir:          "/home/guest",
+			PiRoot:           "/usr/local/lib/node_modules",
+			USRmerged:        true,
+			USRDirs:          []string{"/usr"},
+			DevNodes:         []string{"null", "zero"},
+			HasTunNode:       tun,
+			HasContainersDir: containers,
+			MapGuestRange:    rangeMode,
+		}
+	}
+
+	fileContents := func(files []File) map[string]string {
+		out := make(map[string]string, len(files))
+		for _, f := range files {
+			out[f.Path] = f.Content
+		}
+		return out
+	}
+
+	t.Run("range mode gets the nested layout", func(t *testing.T) {
+		p, err := BuildPlan(facts(true, true, true))
+		if err != nil {
+			t.Fatalf("BuildPlan: %v", err)
+		}
+		// The engine probes /sys/fs/cgroup with a statfs before it will run
+		// anything, and cgroupfs cannot enter a user namespace: see the note
+		// on that mount in containers.go.
+		if m := mountAt(p, "/sys/fs/cgroup"); m.Kind != MountTmpfs {
+			t.Errorf("/sys/fs/cgroup mount = %+v, want tmpfs", m)
+		}
+		// The engine's runtime dir, netns files and runroot live under /run.
+		if m := mountAt(p, "/run"); m.Kind != MountTmpfs {
+			t.Errorf("/run mount = %+v, want tmpfs", m)
+		}
+		// Writable directories on the jail's own filesystem.
+		for _, want := range []string{"/var/lib/containers", "/var/tmp", "/var/log"} {
+			if !contains(p.Dirs, want) {
+				t.Errorf("Dirs missing %s: %v", want, p.Dirs)
+			}
+		}
+		// policy.json and registries.conf come from the host; the jail's own
+		// engine config rides in as a containers.conf.d drop-in, so a host
+		// main file survives beside it, and its storage config is written
+		// alongside.
+		if !contains(p.CopyTrees, "/etc/containers") {
+			t.Errorf("CopyTrees missing /etc/containers: %v", p.CopyTrees)
+		}
+		conf := fileContents(p.Files)
+		containersConf, ok := conf["/etc/containers/containers.conf.d/99-hotelier-jail.conf"]
+		if !ok {
+			t.Fatalf("Files missing the jail's containers.conf.d drop-in: %v", p.Files)
+		}
+		// What the jail promises the engine is pinned here; why each setting
+		// is what it is is on the constants in containers.go.
+		for _, want := range []string{`cgroups = "disabled"`, `netns = "none"`} {
+			if !strings.Contains(containersConf, want) {
+				t.Errorf("containers.conf missing %s:\n%s", want, containersConf)
+			}
+		}
+		storageConf, ok := conf["/etc/containers/storage.conf"]
+		if !ok {
+			t.Fatalf("Files missing /etc/containers/storage.conf: %v", p.Files)
+		}
+		for _, want := range []string{`graphroot = "/var/lib/containers/storage"`, `driver = "overlay"`} {
+			if !strings.Contains(storageConf, want) {
+				t.Errorf("storage.conf missing %s:\n%s", want, storageConf)
+			}
+		}
+		// Nested container networking needs the tun node (pasta and
+		// slirp4netns open /dev/net/tun).
+		if !contains(p.DevNodes, "net/tun") {
+			t.Errorf("DevNodes = %v, want net/tun when the host has the node", p.DevNodes)
+		}
+		if !contains(p.DevNodes, "null") {
+			t.Errorf("DevNodes = %v, want the base nodes kept as well", p.DevNodes)
+		}
+	})
+
+	t.Run("a host without the tun node promises no tun", func(t *testing.T) {
+		p, err := BuildPlan(facts(true, false, true))
+		if err != nil {
+			t.Fatalf("BuildPlan: %v", err)
+		}
+		if contains(p.DevNodes, "net/tun") {
+			t.Errorf("DevNodes = %v, want no net/tun when /dev/net/tun is absent", p.DevNodes)
+		}
+	})
+
+	// The host's /etc/containers is copied best effort, like every other
+	// copy source; the jail's own config files are written either way.
+	t.Run("a host without /etc/containers", func(t *testing.T) {
+		p, err := BuildPlan(facts(true, true, false))
+		if err != nil {
+			t.Fatalf("BuildPlan: %v", err)
+		}
+		if contains(p.CopyTrees, "/etc/containers") {
+			t.Errorf("CopyTrees = %v, want no /etc/containers copy", p.CopyTrees)
+		}
+		if len(p.Files) == 0 {
+			t.Error("the jail config files must be written even without a host /etc/containers")
+		}
+	})
+
+	t.Run("a plain jail is untouched", func(t *testing.T) {
+		p, err := BuildPlan(facts(false, true, true))
+		if err != nil {
+			t.Fatalf("BuildPlan: %v", err)
+		}
+		for _, path := range []string{"/run", "/sys/fs/cgroup"} {
+			if m := mountAt(p, path); m.Kind != "" {
+				t.Errorf("unexpected mount %s = %+v in a plain jail", path, m)
+			}
+		}
+		if len(p.Dirs) != 0 || len(p.Files) != 0 {
+			t.Errorf("plain jail gained nested layout entries: dirs=%v files=%d", p.Dirs, len(p.Files))
+		}
+		if contains(p.CopyTrees, "/etc/containers") || contains(p.DevNodes, "net/tun") {
+			t.Errorf("plain jail gained nested entries: trees=%v nodes=%v", p.CopyTrees, p.DevNodes)
+		}
+	})
+}
+
+// TestBuildPlan_JailRootPassesTheRemovalGuard ties the destructive removal's
+// containment check to the path the plan actually builds: if the two ever
+// disagree, mapped cleanup would start refusing real jails and issue #310's
+// store would outlive the task again.
+func TestBuildPlan_JailRootPassesTheRemovalGuard(t *testing.T) {
+	p, err := BuildPlan(Facts{
+		TaskDir: "/home/guest/tasks/task-1",
+		PiRoot:  "/usr/local/lib/node_modules",
+	})
+	if err != nil {
+		t.Fatalf("BuildPlan: %v", err)
+	}
+	if !isJailRoot(p.JailRoot) {
+		t.Errorf("the plan's jail root %q would be refused by the mapped removal", p.JailRoot)
+	}
+}
+
 // TestBuildPlan_USRmerged verifies the plan for a usr-merged host (the
 // devvm layout): /usr is bind-mounted read-only, the pi install root is
 // bind-mounted read-only, the task dir is the single read-write bind,
@@ -191,6 +348,24 @@ func TestBuildPlan_RequiresTaskDirAndPiRoot(t *testing.T) {
 	}
 	if _, err := BuildPlan(Facts{TaskDir: "/t"}); err == nil {
 		t.Error("BuildPlan without a pi root should fail")
+	}
+}
+
+// TestPlanMode pins the mode= field the journal carries. The README makes it
+// a contract — a consumer of a task's outputs treats a range-nesting task's
+// binaries as unaudited — so the strings are written out here rather than
+// taken from the constants a rename would move along with the code.
+func TestPlanMode(t *testing.T) {
+	for _, tc := range []struct {
+		plan Plan
+		want string
+	}{
+		{Plan{}, "single"},
+		{Plan{MapGuestRange: true}, "range-nesting"},
+	} {
+		if got := tc.plan.Mode(); got != tc.want {
+			t.Errorf("Plan(mapGuestRange=%v).Mode() = %q, want %q", tc.plan.MapGuestRange, got, tc.want)
+		}
 	}
 }
 

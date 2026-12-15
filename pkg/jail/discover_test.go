@@ -66,6 +66,20 @@ func TestDiscover(t *testing.T) {
 	if _, err := os.Stat("/dev/null"); err == nil && !contains(f.DevNodes, "null") {
 		t.Errorf("DevNodes = %v, want null", f.DevNodes)
 	}
+	// The nested-runtime facts (issue #310) match the host. Both are best
+	// effort: a guest without the tun node gets no tun, and one without
+	// /etc/containers has nothing to copy.
+	if _, err := os.Stat("/etc/containers"); err == nil && !f.HasContainersDir {
+		t.Error("HasContainersDir = false with a host /etc/containers")
+	}
+	if _, err := os.Stat("/dev/net/tun"); err == nil && !f.HasTunNode {
+		t.Error("HasTunNode = false with a host /dev/net/tun")
+	}
+	// The tun node is not a base node: a jail that did not ask for range
+	// mode must be exactly today's jail.
+	if contains(f.DevNodes, "net/tun") {
+		t.Errorf("DevNodes = %v, want net/tun out of the base set", f.DevNodes)
+	}
 }
 
 // TestDiscover_PiRootFallback verifies that a pi outside any node_modules

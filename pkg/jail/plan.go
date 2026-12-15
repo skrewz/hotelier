@@ -18,7 +18,7 @@ func BuildPlan(f Facts) (Plan, error) {
 	}
 
 	p := Plan{
-		JailRoot: f.TaskDir + ".jail",
+		JailRoot: f.TaskDir + jailRootSuffix,
 		// The task dir is mounted at the fixed jail path /task (not at
 		// its host path): a /tmp tmpfs would hide a mount under /tmp,
 		// and /task is short and predictable for the agent.
@@ -85,6 +85,14 @@ func BuildPlan(f Facts) (Plan, error) {
 			{Old: "usr/lib", New: "lib"},
 			{Old: "usr/lib64", New: "lib64"},
 		}
+	}
+
+	// A jail whose ids are range-mapped exists to run nested containers, so
+	// it gets the filesystem half of what that needs (issue #310). Nothing
+	// else moves: a guest that does not advertise the podman capability
+	// builds exactly the plan it built before.
+	if p.MapGuestRange {
+		addNestedRuntime(&p, f)
 	}
 	return p, nil
 }
