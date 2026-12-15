@@ -74,12 +74,12 @@ type PIHandler struct {
 	// SetMaxTaskNudges before any task runs, so task goroutines read it
 	// without a lock (like homeCopies).
 	maxTaskNudges int
-	// sendPrompt, when set, stands in for PiClient.Prompt for the prompts
-	// ExecuteTask writes. Production leaves it nil and reaches the client;
-	// tests override it to simulate a prompt that cannot be delivered — no
-	// fake subprocess fails a write deterministically, because exec keeps
-	// the pipe's read end open until Wait. Like removeDir it is set before
-	// any task runs and read from task goroutines without a lock.
+	// sendPrompt, when set, stands in for the nudge write (issue #313).
+	// Production leaves it nil and reaches the client; tests override it to
+	// simulate a nudge that cannot be delivered — no fake subprocess fails
+	// a write deterministically, because exec keeps the pipe's read end
+	// open until Wait. Like removeDir it is set before any task runs and
+	// read from task goroutines without a lock.
 	sendPrompt func(context.Context, string) error
 }
 
@@ -290,15 +290,6 @@ func (h *PIHandler) GetClient() *pi.PiClient {
 	return h.client
 }
 
-// promptSession writes one prompt to the task's live pi session: the task
-// prompt itself and every nudge (issue #313).
-func (h *PIHandler) promptSession(ctx context.Context, message string) error {
-	if h.sendPrompt != nil {
-		return h.sendPrompt(ctx, message)
-	}
-	return h.client.Prompt(ctx, message)
-}
-
 // ExecuteTask runs a task through the pi guest and streams logs back via the callback.
 // It creates a per-task working directory and sets that as the CWD for the pi subprocess.
 // If the pi client is not running when ExecuteTask is called, it attempts to restart
@@ -463,7 +454,7 @@ func (h *PIHandler) ExecuteTask(ctx context.Context, task TaskAssignment, sendLo
 	if err := sendLog(LogEntry{TaskID: task.TaskID, Line: fmt.Sprintf("Prompt: %s", prompt), Level: "system"}); err != nil {
 		h.log.Printf("[PI] failed to send operational log: %v", err)
 	}
-	if err := h.promptSession(ctx, prompt); err != nil {
+	if err := h.client.Prompt(ctx, prompt); err != nil {
 		return nil, fmt.Errorf("send prompt: %w", err)
 	}
 	h.log.Printf("[PI] prompt sent, waiting for events")
@@ -554,9 +545,8 @@ func (h *PIHandler) ExecuteTask(ctx context.Context, task TaskAssignment, sendLo
 
 	// Nudge loop state (issue #313): pi RPC mode stays alive after
 	// agent_settled, so a run that settled without report_done can be
-	// asked — up to maxNudges times — to finish by calling the tool. The
-	// settle after the last nudge gives the task up as FAILED.
-	maxNudges := h.maxTaskNudges
+	// asked — up to maxTaskNudges times — to finish by calling the tool.
+	// The settle after the last nudge gives the task up as FAILED.
 	nudgesSent := 0
 
 	// consumeEvents streams one run's events until it settles; the run
@@ -763,7 +753,6 @@ func (h *PIHandler) ExecuteTask(ctx context.Context, task TaskAssignment, sendLo
 	// an hour-long call would otherwise print an identical line every tick.
 	notedDisarm := false
 
-runLoop:
 	for {
 		select {
 		case <-done:
@@ -818,50 +807,50 @@ runLoop:
 			// ceiling set, the still-running session is asked to finish
 			// (issue #313); the settle that follows the last nudge, or a
 			// nudge that cannot be delivered, gives the task up as FAILED.
-			if !reportDoneSeen && maxNudges > 0 {
-				if nudgesSent >= maxNudges {
-					errMsg := fmt.Sprintf("task settled without calling report_done after %d nudge(s)", nudgesSent)
-					if err := sendLog(LogEntry{TaskID: task.TaskID, Line: "Settled without report_done " + errMsg, Level: "warning"}); err != nil {
+			if !reportDoneSeen && h.maxTaskNudges > 0 {
+				giveUp := ""
+				if nudgesSent >= h.maxTaskNudges {
+					giveUp = fmt.Sprintf("task settled without calling report_done after %d nudge(s)", nudgesSent)
+					if err := sendLog(LogEntry{TaskID: task.TaskID, Line: "Settled without report_done " + giveUp, Level: "warning"}); err != nil {
 						h.log.Printf("[PI] failed to send log: %v", err)
 					}
-					return &TaskResult{
-						TaskID:      task.TaskID,
-						Success:     false,
-						Output:      output.String(),
-						Error:       errMsg,
-						Diagnostics: diagnostics,
-					}, nil
+				} else {
+					nudgesSent++
+					nudgeLine := fmt.Sprintf("Settled without report_done; sending nudge %d/%d", nudgesSent, h.maxTaskNudges)
+					if err := sendLog(LogEntry{TaskID: task.TaskID, Line: nudgeLine, Level: "warning"}); err != nil {
+						h.log.Printf("[PI] failed to send log: %v", err)
+					}
+					// Write the nudge before restarting the consumer. The
+					// client hands back one buffered channel (pi.NewClient),
+					// so the new run's events queue until it is read again —
+					// the same reason the task prompt is written before the
+					// subscription is taken. With no consumer in flight at all,
+					// the output below is safe to read either way.
+					nudge := h.client.Prompt
+					if h.sendPrompt != nil {
+						nudge = h.sendPrompt
+					}
+					if err := nudge(ctx, nudgeMessage); err != nil {
+						h.log.Printf("[PI] task %s: nudge could not be delivered: %v", task.TaskID, err)
+						giveUp = fmt.Sprintf("settled without report_done, and the nudge could not be delivered: %v", err)
+					} else {
+						reportDoneSeen = false
+						done = make(chan struct{})
+						go consumeEvents(done)
+						notedDisarm = false
+						// The done case stopped the watchdog ticker; re-arm it
+						// for the nudged run.
+						idleCheck.Reset(idleInterval)
+						continue
+					}
 				}
-
-				nudgesSent++
-				nudgeLine := fmt.Sprintf("Settled without report_done; sending nudge %d/%d", nudgesSent, maxNudges)
-				if err := sendLog(LogEntry{TaskID: task.TaskID, Line: nudgeLine, Level: "warning"}); err != nil {
-					h.log.Printf("[PI] failed to send log: %v", err)
-				}
-				// Write the nudge before restarting the consumer. The client
-				// hands back one buffered channel (pi.NewClient), so the new
-				// run's events queue until the consumer is reading again —
-				// the same reason the first prompt is written before the
-				// subscription is taken. A nudge that cannot be delivered
-				// then returns with no consumer still writing to output.
-				if err := h.promptSession(ctx, nudgeMessage); err != nil {
-					h.log.Printf("[PI] task %s: nudge could not be delivered: %v", task.TaskID, err)
-					errMsg := fmt.Sprintf("settled without report_done, and the nudge could not be delivered: %v", err)
-					return &TaskResult{
-						TaskID:      task.TaskID,
-						Success:     false,
-						Error:       errMsg,
-						Diagnostics: diagnostics,
-					}, nil
-				}
-				reportDoneSeen = false
-				done = make(chan struct{})
-				go consumeEvents(done)
-				notedDisarm = false
-				// The done case stopped the watchdog ticker; re-arm it for the
-				// nudged run.
-				idleCheck.Reset(idleInterval)
-				continue runLoop
+				return &TaskResult{
+					TaskID:      task.TaskID,
+					Success:     false,
+					Output:      output.String(),
+					Error:       giveUp,
+					Diagnostics: diagnostics,
+				}, nil
 			}
 
 			// Normal completion — still attach diagnostics for reference.

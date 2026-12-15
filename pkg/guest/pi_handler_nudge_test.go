@@ -121,17 +121,14 @@ func TestExecuteTask_NudgeCeilingZero_KeepsIncompleteResult(t *testing.T) {
 
 // A session that cannot hear the nudge must end the task FAILED naming the
 // delivery failure, rather than waiting on a run that was never started.
-// The write is stood in for here: while the subprocess lives, exec keeps
-// the pipe's read end open as well, so no fake pi can make the write fail
-// on its own.
+// The nudge write is stood in for here: while the subprocess lives, exec
+// keeps the pipe's read end open as well, so no fake pi can fail it on its
+// own.
 func TestExecuteTask_NudgeCannotBeDelivered_TaskFails(t *testing.T) {
 	result, entries := runFakePiScript(t, "nudge-undeliverable", settleThenRead(0), func(h *PIHandler) {
 		h.maxTaskNudges = 1
-		h.sendPrompt = func(ctx context.Context, msg string) error {
-			if msg == nudgeMessage {
-				return errors.New("write command: broken pipe")
-			}
-			return h.client.Prompt(ctx, msg)
+		h.sendPrompt = func(context.Context, string) error {
+			return errors.New("write command: broken pipe")
 		}
 	})
 
