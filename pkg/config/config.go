@@ -229,7 +229,7 @@ func DefaultGuestConfig() GuestConfig {
 	return GuestConfig{
 		TaskTimeout:       0, // no deadline (the server's value is not inherited)
 		HeartbeatInterval: 0, // use server default
-		MaxTaskNudges:     5,
+		MaxTaskNudges:     5, // issue #313; the handler reads 0 as "disabled"
 		LogLevel:          "info",
 		ClientCert:        "",
 		ClientKey:         "",

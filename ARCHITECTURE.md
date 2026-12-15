@@ -308,16 +308,26 @@ issue #251.
 ```
 PENDING → ASSIGNED → RUNNING → COMPLETED
                          ├── FAILED
-                         └── INCOMPLETE
+                         └── INCOMPLETE (only with max_task_nudges: 0)
+
+RUNNING ──settles without report_done──▶ nudge ──▶ RUNNING
 ```
 
 A run settles in `COMPLETED` only when the agent declared itself finished
 through the `report_done` extension tool the guest registers in every
 session (via `pi --extension`). A subprocess that exits non-zero or
-without settling is `FAILED`; one that settles cleanly without ever
-calling `report_done` is `INCOMPLETE` — the signature of a provider
-stream truncated at a valid stop, where the agent believed it finished
-but never said so (issue #312).
+without settling is `FAILED`.
+
+A run that settles cleanly without ever calling `report_done` — the
+signature of a provider stream truncated at a valid stop, where the agent
+believed it finished but never said so (issue #312) — is not the end of the
+story. The session is still alive in RPC mode, so the guest writes a nudge
+prompt into it, starting a new run over the same conversation history, and
+does so up to `max_task_nudges` times (five by default, issue #313). Such a
+settle therefore normally ends in `COMPLETED` after a nudge, and in
+`FAILED` once the ceiling is spent or a nudge cannot be delivered at all.
+`INCOMPLETE` is the terminal form of that settle, reachable only with
+`max_task_nudges: 0`, where the guest sends no nudge at all.
 
 ### Claim Revocation
 

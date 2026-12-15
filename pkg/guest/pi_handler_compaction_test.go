@@ -100,11 +100,6 @@ for _ in range(10):
 
 	h := NewPIHandler(baseDir, "", "", "")
 	h.jailEnabled = false // non-jail flow; jail covered by dedicated tests
-	// These fakes emit a fixed event sequence and then exit, so there is
-	// no live session for a nudge to reach (issue #313); nudging is
-	// disabled here to keep the fixture focused on event handling. Nudge
-	// behaviour has its own tests in pi_handler_nudge_test.go.
-	h.maxTaskNudges = 0
 	if tune != nil {
 		tune(h)
 	}
