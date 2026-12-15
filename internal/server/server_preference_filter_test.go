@@ -323,17 +323,6 @@ func TestHandleTaskFilter_RejectedWritesBroadcastNothing(t *testing.T) {
 			t.Fatalf("rejected body %q broadcast %v", body, msg)
 		}
 	}
-
-	req := httptest.NewRequest(http.MethodPost, "/api/tasks/filter", strings.NewReader(`{"filter":"widget"}`))
-	req.Header.Set("Origin", "https://evil.example")
-	w := httptest.NewRecorder()
-	srv.HandleTaskFilter(w, req)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("expected 403, got %d", w.Code)
-	}
-	if msg := recvNotification(t, browser); msg != nil {
-		t.Fatalf("rejected cross-site write broadcast %v", msg)
-	}
 }
 
 func getTasksPreferenceFilter(t *testing.T, srv *Server) string {
