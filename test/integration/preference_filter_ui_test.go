@@ -5,8 +5,10 @@
 // list, persistence of the value to the address bar as a #filter=...
 // fragment, the Prioritise/Clear buttons driving /api/tasks/filter, and the
 // element naming the filter the backend is acting on — including on a page
-// that never pressed the button (issue maitred#299) — and the guard that
-// keeps a poll issued before a filter write from painting an older queue.
+// that never pressed the button (issue maitred#299) — the announcement that
+// repaints it on every other open client the moment one client changes it
+// (issue #316), and the guard that keeps a poll issued before a filter write
+// from painting an older queue.
 package integration
 
 import (
@@ -285,8 +287,10 @@ const { chromium } = require('playwright');
 
   // The element also appears for someone who already has the page open. A
   // second tab never touched the controls, so the only way it can show the
-  // filter is by reading the queue's value off the task list it polls — and
-  // it must keep showing it as the value changes (issue maitred#299).
+  // filter is by learning it from the server — and it must keep showing it
+  // as the value changes (issue maitred#299). Learning it must not wait out
+  // a poll: the write announces the settled value over the WebSocket every
+  // dashboard holds, so a sub-second bound is what issue #316 asks for.
   const other = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   other.on('pageerror', err => errors.push('second page: ' + String(err)));
   await other.goto(baseURL);
@@ -301,16 +305,20 @@ const { chromium } = require('playwright');
     throw new Error('expected no filter on the second tab once its list had rendered, got: ' + otherIdle);
   }
   await page.fill('#task-pref-filter', 'pref-hit');
+  const beforeApply = Date.now();
   await page.click('#task-pref-apply');
-  // The open page learns of it on its own next poll, so this waits out that
-  // interval rather than driving the page that made the change.
-  await other.waitForFunction(() => document.getElementById('task-pref-live').textContent.includes('pref-hit'), { timeout: 20000 });
+  await other.waitForFunction(() => document.getElementById('task-pref-live').textContent.includes('pref-hit'), { timeout: 1000 });
+  const learnedInMs = Date.now() - beforeApply;
+  if (learnedInMs >= 1000) {
+    throw new Error('the second tab learned of the filter only near a poll boundary: ' + learnedInMs + 'ms');
+  }
   await other.screenshot({ path: screenshotDir + '/05-open-page-shows-filter.png', fullPage: true });
   await page.click('text=✖ Clear');
+  // Clearing is announced the same way, so the open page blanks too.
   await other.waitForFunction(() => {
     const el = document.getElementById('task-pref-live');
     return el.textContent === '' && getComputedStyle(el).display === 'none';
-  }, { timeout: 20000 });
+  }, { timeout: 1000 });
   await other.close();
 
   // The freshness guard exists because this feature created the race: the

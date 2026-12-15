@@ -1196,6 +1196,18 @@
             }
         }
 
+        // A write made in any one client is announced to every browser
+        // connection, so a dashboard that is already open repaints the
+        // element the moment the queue's value changes rather than on its
+        // next poll (issue #316). The notification names the queue, never
+        // this page's field: the input holds what the operator is typing,
+        // and only its own paths (typing, the fragment, Clear) change it.
+        function applyPreferenceFilterFromServer(value) {
+            prefFilterApplied = value;
+            updatePrefFilterControls();
+            fetchTasks();
+        }
+
         // The trimmed string is the only form this value ever takes — on
         // the way in here, and on the way back out of the fragment in
         // readPrefFilterHash — so the list filter and the value handed to
@@ -2660,6 +2672,16 @@
                         refresh();
                         // refresh() already calls patchTaskDetailMeta() for
                         // the active task, so no extra work needed here.
+                    } else if (msg.method === 'prefFilter.updated') {
+                        // Params may be a string (JSON-encoded) or an object,
+                        // as with the other notifications handled here.
+                        let params = {}
+                        if (typeof msg.params === 'string') {
+                            try { params = JSON.parse(msg.params); } catch(e) { console.error('failed to parse prefFilter.updated params:', e); }
+                        } else {
+                            params = msg.params || {}
+                        }
+                        applyPreferenceFilterFromServer(params.filter || '')
                     } else if (msg.method === 'task.log') {
                         // Parse params — params may be a string (JSON-encoded) or already an object
                         let params = {};

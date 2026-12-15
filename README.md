@@ -393,8 +393,10 @@ task matches, normal queue semantics apply — the filter is a preference,
 never a suppression. While one is in force the dashboard names it in an
 element beside the buttons, and **Clear** removes that element along with
 the field, fragment and backend. Because the element reports the queue's
-own value, which `GET /api/tasks` carries, it appears and updates on every
-page open on the dashboard — not only the one that pressed **Prioritise**.
+own value — carried by `GET /api/tasks` and announced over the WebSocket
+every dashboard holds whenever an accepted write settles it — a change made
+in one client appears on every open page at once, not only the one that
+pressed **Prioritise**.
 The element is a readout of the queue rather than an echo of the write, so
 where a write lands and the read that follows it does not, the element keeps
 naming the filter it replaced until the next poll succeeds; the write itself
