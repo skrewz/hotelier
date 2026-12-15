@@ -1202,6 +1202,9 @@
         // next poll (issue #316). The notification names the queue, never
         // this page's field: the input holds what the operator is typing,
         // and only its own paths (typing, the fragment, Clear) change it.
+        // This paint sits outside the renderTasksIfFresh stamp discipline,
+        // so a poll response issued before the announcement can transiently
+        // undo it; the fetchTasks() below settles it within a round trip.
         function applyPreferenceFilterFromServer(value) {
             prefFilterApplied = value;
             updatePrefFilterControls();
@@ -2636,6 +2639,16 @@
             }
         }
 
+        // Notifications arrive with params either as an object or as a
+        // JSON-encoded string; every handler below parses them the same
+        // way, so one helper owns the stanza.
+        function parseParams(msg) {
+            if (typeof msg.params === 'string') {
+                try { return JSON.parse(msg.params); } catch (e) { console.error('failed to parse ' + msg.method + ' params:', e); return {}; }
+            }
+            return msg.params || {};
+        }
+
         // WebSocket for live updates
         function connectWS() {
             const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -2661,35 +2674,15 @@
                 try {
                     const msg = JSON.parse(event.data);
                     if (msg.method === 'task.updated') {
-                        // Parse params — may be a string or already an object
-                        let params = {};
-                        if (typeof msg.params === 'string') {
-                            try { params = JSON.parse(msg.params); } catch(e) { console.error('failed to parse task.updated params:', e); }
-                        } else {
-                            params = msg.params || {};
-                        }
+                        const params = parseParams(msg);
                         let taskId = params.task_id || null;
                         refresh();
                         // refresh() already calls patchTaskDetailMeta() for
                         // the active task, so no extra work needed here.
                     } else if (msg.method === 'prefFilter.updated') {
-                        // Params may be a string (JSON-encoded) or an object,
-                        // as with the other notifications handled here.
-                        let params = {}
-                        if (typeof msg.params === 'string') {
-                            try { params = JSON.parse(msg.params); } catch(e) { console.error('failed to parse prefFilter.updated params:', e); }
-                        } else {
-                            params = msg.params || {}
-                        }
-                        applyPreferenceFilterFromServer(params.filter || '')
+                        applyPreferenceFilterFromServer(parseParams(msg).filter || '')
                     } else if (msg.method === 'task.log') {
-                        // Parse params — params may be a string (JSON-encoded) or already an object
-                        let params = {};
-                        if (typeof msg.params === 'string') {
-                            try { params = JSON.parse(msg.params); } catch(e) { console.error('failed to parse task.log params:', e); params = {}; }
-                        } else {
-                            params = msg.params || {};
-                        }
+                        const params = parseParams(msg);
 
                         // Accumulate log in memory with structured tool fields
                         const logEntry = {
