@@ -5,8 +5,10 @@
 // list, persistence of the value to the address bar as a #filter=...
 // fragment, the Prioritise/Clear buttons driving /api/tasks/filter, and the
 // element naming the filter the backend is acting on — including on a page
-// that never pressed the button (issue maitred#299) — and the guard that
-// keeps a poll issued before a filter write from painting an older queue.
+// that never pressed the button (issue maitred#299) — the announcement that
+// repaints it on every other open client the moment one client changes it
+// (issue #316), and the guard that keeps a poll issued before a filter write
+// from painting an older queue.
 package integration
 
 import (
@@ -285,8 +287,10 @@ const { chromium } = require('playwright');
 
   // The element also appears for someone who already has the page open. A
   // second tab never touched the controls, so the only way it can show the
-  // filter is by reading the queue's value off the task list it polls — and
-  // it must keep showing it as the value changes (issue maitred#299).
+  // filter is by learning it from the server — and it must keep showing it
+  // as the value changes (issue maitred#299). Learning it must not wait out
+  // a poll: the write announces the settled value over the WebSocket every
+  // dashboard holds, so a sub-second bound is what issue #316 asks for.
   const other = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   other.on('pageerror', err => errors.push('second page: ' + String(err)));
   await other.goto(baseURL);
@@ -300,17 +304,40 @@ const { chromium } = require('playwright');
   if (otherIdle !== '') {
     throw new Error('expected no filter on the second tab once its list had rendered, got: ' + otherIdle);
   }
+  // Pin the second tab's poll phase before each measured click: the page
+  // polls every 5000 ms and every poll carries the filter, so a scheduled
+  // poll landing inside the sub-second window would satisfy the bound with
+  // no announcement at all. A manual refresh() does not reschedule the
+  // interval, so restarting it here puts the next poll five seconds out,
+  // and only the announcement can repaint inside the bound.
+  const pinPollPhase = () => other.evaluate(() => {
+    clearInterval(refreshInterval);
+    refreshInterval = setInterval(refresh, 5000);
+  });
+  // Leave text in the second tab's field: the announcement names the
+  // queue, never this page's field, so an operator mid-way through typing
+  // must not have their work erased by another client's write.
+  await other.fill('#task-pref-filter', 'mid-typing');
   await page.fill('#task-pref-filter', 'pref-hit');
+  await pinPollPhase();
   await page.click('#task-pref-apply');
-  // The open page learns of it on its own next poll, so this waits out that
-  // interval rather than driving the page that made the change.
-  await other.waitForFunction(() => document.getElementById('task-pref-live').textContent.includes('pref-hit'), { timeout: 20000 });
+  // waitForFunction's own timeout is the sub-second bound issue #316 asks
+  // for; with the poll phase pinned, only the announcement meets it. The
+  // options ride the third argument here — as a second argument Playwright
+  // reads them as the page function's argument and silently applies its
+  // 30s default, which is what made the old elapsed-time check load-bearing.
+  await other.waitForFunction(() => document.getElementById('task-pref-live').textContent.includes('pref-hit'), null, { timeout: 1000 });
+  if (await other.inputValue('#task-pref-filter') !== 'mid-typing') {
+    throw new Error('the announcement overwrote the second tab\'s in-progress typing');
+  }
   await other.screenshot({ path: screenshotDir + '/05-open-page-shows-filter.png', fullPage: true });
+  await pinPollPhase();
   await page.click('text=✖ Clear');
+  // Clearing is announced the same way, so the open page blanks too.
   await other.waitForFunction(() => {
     const el = document.getElementById('task-pref-live');
     return el.textContent === '' && getComputedStyle(el).display === 'none';
-  }, { timeout: 20000 });
+  }, null, { timeout: 1000 });
   await other.close();
 
   // The freshness guard exists because this feature created the race: the

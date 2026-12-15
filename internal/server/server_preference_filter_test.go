@@ -261,6 +261,70 @@ func TestHandleGetTasks_CarriesPreferenceFilter(t *testing.T) {
 	}
 }
 
+// An open dashboard shows the filter the queue is acting on, so when one
+// client changes it interactively every other client must hear of it at
+// once rather than on its next poll (issue #316). The settled value rides a
+// browser-role notification, the same channel task.updated travels on.
+func TestHandleTaskFilter_BroadcastsToBrowsers(t *testing.T) {
+	srv := newTestServer(t)
+	hub := srv.Hub()
+	go hub.Run()
+
+	browser := rpc.NewTestConnection("browser-conn-filter", hub)
+	hub.Register(browser)
+	hub.SetConnectionRole("browser-conn-filter", rpc.ConnectionRoleBrowser)
+	guest := rpc.NewTestConnection("guest-conn-filter", hub)
+	hub.Register(guest)
+	hub.SetConnectionRole("guest-conn-filter", rpc.ConnectionRoleGuest)
+	time.Sleep(10 * time.Millisecond)
+
+	if w := postFilter(srv, `{"filter":"  widget  "}`); w.Code != http.StatusOK {
+		t.Fatalf("set filter: %d %s", w.Code, w.Body.String())
+	}
+	// The notification carries what is in force — the trimmed value — so a
+	// receiving page has nothing left to normalise.
+	if msg := recvNotification(t, browser); msg == nil {
+		t.Fatal("expected the browser connection to hear of the set")
+	} else if msg["method"] != "prefFilter.updated" || msg["params"].(map[string]interface{})["filter"] != "widget" {
+		t.Fatalf("expected prefFilter.updated carrying the trimmed filter, got %v", msg)
+	}
+	if msg := recvNotification(t, guest); msg != nil {
+		t.Fatalf("expected no notification on a guest connection, got %v", msg)
+	}
+
+	// Clearing is a change too: the element must blank on the other pages
+	// rather than naming a filter the queue no longer holds.
+	if w := postFilter(srv, `{"filter":""}`); w.Code != http.StatusOK {
+		t.Fatalf("clear filter: %d %s", w.Code, w.Body.String())
+	}
+	if msg := recvNotification(t, browser); msg == nil {
+		t.Fatal("expected the browser connection to hear of the clear")
+	} else if msg["params"].(map[string]interface{})["filter"] != "" {
+		t.Fatalf("expected the clear to broadcast the empty filter, got %v", msg)
+	}
+}
+
+// A write that never reached the queue must not be announced alongside it.
+func TestHandleTaskFilter_RejectedWritesBroadcastNothing(t *testing.T) {
+	srv := newTestServer(t)
+	hub := srv.Hub()
+	go hub.Run()
+
+	browser := rpc.NewTestConnection("browser-conn-reject", hub)
+	hub.Register(browser)
+	hub.SetConnectionRole("browser-conn-reject", rpc.ConnectionRoleBrowser)
+	time.Sleep(10 * time.Millisecond)
+
+	for _, body := range []string{"not json", `{"filter":42}`} {
+		if w := postFilter(srv, body); w.Code != http.StatusBadRequest {
+			t.Fatalf("body %q: expected 400, got %d", body, w.Code)
+		}
+		if msg := recvNotification(t, browser); msg != nil {
+			t.Fatalf("rejected body %q broadcast %v", body, msg)
+		}
+	}
+}
+
 func getTasksPreferenceFilter(t *testing.T, srv *Server) string {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/api/tasks", nil)
@@ -279,6 +343,31 @@ func getTasksPreferenceFilter(t *testing.T, srv *Server) string {
 		t.Fatalf("expected a preference_filter key on the task list, got %s", w.Body.String())
 	}
 	return *payload.PreferenceFilter
+}
+
+// recvNotification reads the next message the hub queued for a test
+// connection, answering nil when none arrives within a short bound. A
+// notification is a notification: it must carry no id.
+func recvNotification(t *testing.T, conn *rpc.Connection) map[string]interface{} {
+	t.Helper()
+	deadline := time.After(500 * time.Millisecond)
+	for {
+		if data, ok := conn.Recv(); ok {
+			var msg map[string]interface{}
+			if err := json.Unmarshal(data, &msg); err != nil {
+				t.Fatalf("unmarshal notification: %v", err)
+			}
+			if _, isResponse := msg["id"]; isResponse {
+				continue
+			}
+			return msg
+		}
+		select {
+		case <-deadline:
+			return nil
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
 }
 
 func TestTryAssignTask_PrefersPreferenceMatch(t *testing.T) {

@@ -393,13 +393,16 @@ task matches, normal queue semantics apply — the filter is a preference,
 never a suppression. While one is in force the dashboard names it in an
 element beside the buttons, and **Clear** removes that element along with
 the field, fragment and backend. Because the element reports the queue's
-own value, which `GET /api/tasks` carries, it appears and updates on every
-page open on the dashboard — not only the one that pressed **Prioritise**.
-The element is a readout of the queue rather than an echo of the write, so
-where a write lands and the read that follows it does not, the element keeps
-naming the filter it replaced until the next poll succeeds; the write itself
-has taken effect. Like the concurrency cap the filter is held in memory only,
-so a server restart clears it.
+own value — carried by `GET /api/tasks` and announced over the WebSocket
+every dashboard holds whenever an accepted write settles it — a change made
+in one client appears on every open page at once, not only the one that
+pressed **Prioritise**.
+The element is a readout of the queue rather than an echo of the write, and
+the announcement is what paints it; the poll is only the reconciliation
+path for a client whose socket was down when the write landed, and only
+such a client keeps naming the filter it replaced until the next poll
+succeeds. The write itself has taken effect. Like the concurrency cap the
+filter is held in memory only, so a server restart clears it.
 
 Reach worth stating plainly: like every other route here this endpoint is
 unauthenticated too, and it is the one route that changes scheduling for
@@ -415,8 +418,9 @@ own browser (in fetch-metadata terms "site" is scheme-blind, so the Origin
 match binds the scheme too: https arrives only where TLS was terminated —
 here or at an edge announcing it with `X-Forwarded-Proto`). Non-browser
 clients carry neither header and are judged as before. It leaves no
-mark on any task, and every open dashboard reads the applied state back
-off `GET /api/tasks` within a poll, so the one log
+mark on any task, and every open dashboard learns the applied state from
+the announcement, reading it back off `GET /api/tasks` only to reconcile a
+socket that was down, so the one log
 line naming the filter is the record of when the order was bent — and,
 since nothing here distinguishes one caller from another, not of by whom. A
 deployment that must keep the write to operators enforces that at the

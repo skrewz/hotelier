@@ -1428,6 +1428,17 @@ func (s *Server) broadcastTaskUpdated(taskID, status string) {
 	})
 }
 
+// broadcastPreferenceFilter announces the filter the queue now holds to
+// every browser connection (issue #316), so a dashboard repaints its filter
+// element the moment another client changes it rather than on its next
+// poll. The value is what is in force — already trimmed — so a receiving
+// page has nothing left to normalise.
+func (s *Server) broadcastPreferenceFilter(filter string) {
+	s.hub.SendNotification("", rpc.ConnectionRoleBrowser, "prefFilter.updated", map[string]interface{}{
+		"filter": filter,
+	})
+}
+
 // handleGuestLog handles incoming log entries from guests.
 // For tool call events, the guest sends structured fields (tool_type,
 // tool_name, tool_id, etc.) alongside the formatted line string.
@@ -3188,7 +3199,9 @@ const (
 // The live value is read back on GET /api/tasks, which carries it so every
 // open dashboard can name the filter in force — this endpoint stays a write
 // with no read half of its own, and the #filter= fragment in the address bar
-// remains the field's persistence path.
+// remains the field's persistence path. An accepted write also announces the
+// value that settled to every browser connection, so an open dashboard shows
+// a change made elsewhere at once instead of on its next poll (issue #316).
 //
 // Like the concurrency cap this is a live operator control held in memory,
 // so a server restart clears it. Reach worth stating plainly: like every
@@ -3233,10 +3246,14 @@ func (s *Server) HandleTaskFilter(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The queue owns the one log line this action produces, and it says
-	// whether the filter was set or cleared.
+	// whether the filter was set or cleared. The broadcast carries the
+	// settled value read back off the queue, so what every dashboard shows
+	// is the queue's own state rather than an echo of this request.
 	s.orchestrator.SetPreferenceFilter(filter)
+	settled := s.orchestrator.PreferenceFilter()
+	s.broadcastPreferenceFilter(settled)
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"filter": s.orchestrator.PreferenceFilter(),
+		"filter": settled,
 	})
 }
 
